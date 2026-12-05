@@ -5,6 +5,11 @@
 **ready-made engine** — nothing is compiled, so a build takes minutes. This is the *fast* `strata-poly`
 engine, not the original Strata one.
 
+> **Note**: This is a simplexai-labs project. Upstream images at `ghcr.io/niko1221/strata` carry the
+> original Strata engine (slow on this machine) and lag behind. This repository rebuilds from
+> **PolyStrata** releases (`strata-poly` engine) on demand, tags them by upstream version, and uses
+> a GitHub connector for pushes.
+
 ```
 ghcr.io/yakuza8702/polystrata-docker:0.2.20-poly.10   <- the upstream PolyStrata version
 ghcr.io/yakuza8702/polystrata-docker:latest           <- always the newest build
