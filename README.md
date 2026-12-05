@@ -36,11 +36,19 @@ volume, so rebuilding or recreating the container never redoes them.
 
 ## Build it
 
-**Any push to `main` that touches `Dockerfile`, `docker-entrypoint.sh` or the workflow builds a new
-image from the newest upstream release.** Or run it by hand: **Actions → Build PolyStrata image →
-Run workflow** — with `upstream_ref` to pin a tag (e.g. `v0.2.20-poly.10`), `force` to rebuild an
-already-published version, or `push` off for a dry run. A manual run skips versions that are already
-in ghcr.io, so re-running the same version costs nothing.
+**Builds are manual only — nothing builds by itself on a push.** A user or an LLM starts every build:
+
+- **Actions → Build PolyStrata image → Run workflow**, or from a terminal/agent:
+
+```sh
+gh workflow run build-image.yml -R yakuza8702/polystrata-docker            # newest upstream release
+gh workflow run build-image.yml -R yakuza8702/polystrata-docker -f upstream_ref=v0.2.20-poly.10   # pinned tag
+gh workflow run build-image.yml -R yakuza8702/polystrata-docker -f force=true                      # rebuild a published version
+```
+
+Inputs: `upstream_ref` pins a release tag (empty = the newest), `force` rebuilds even when that
+version is already in ghcr.io, `push` off = a dry run (build only, nothing published).
+A run skips versions that are already in ghcr.io, so re-running the same version costs nothing.
 
 To build the image locally the same way (Linux x86-64 with Docker):
 

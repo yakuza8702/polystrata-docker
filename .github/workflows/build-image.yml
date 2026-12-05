@@ -10,9 +10,9 @@ name: Build PolyStrata image
 #      Python venv + this repository's docker-entrypoint.sh
 #   5. push to ghcr.io tagged with the upstream version AND latest
 #
-# Triggers:
-#   push to main (Dockerfile / entrypoint / this workflow changed) -> rebuild from the NEWEST upstream release
-#   Actions -> Build PolyStrata image -> Run workflow               -> same, or pin an upstream tag
+# Trigger: MANUAL ONLY — a user or an LLM must start every build:
+#   Actions -> Build PolyStrata image -> Run workflow  -> builds from the NEWEST upstream release,
+#   or pin one with the upstream_ref input. Pushes never build by themselves.
 #
 # Tags (IMAGE = ghcr.io/<owner>/polystrata-docker):
 #   IMAGE:<upstream-version>   e.g. 0.2.20-poly.10  (the release tag without the leading "v")
@@ -22,12 +22,6 @@ name: Build PolyStrata image
 #   github.com -> Packages -> polystrata-docker -> Package settings -> Change visibility -> Public
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - Dockerfile
-      - docker-entrypoint.sh
-      - .github/workflows/build-image.yml
   workflow_dispatch:
     inputs:
       upstream_ref:

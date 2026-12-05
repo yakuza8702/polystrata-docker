@@ -2,6 +2,6 @@
 .github
 .env
 *.log
-docker-compose.yml
+compose.yaml
 README.md
 .dockerignore
