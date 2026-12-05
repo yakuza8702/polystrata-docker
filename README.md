@@ -16,6 +16,17 @@ prebuilt engine tarball (`strata-poly-linux-x64-cuda13-*.tar.gz`, e.g.
 sources (the Python Terminal). The image tag equals the upstream version, so you can always tell
 which build you are running.
 
+## Documentation (read before choosing a pack or a run flag)
+
+- **[docs/QWEN4-MODEL.md](docs/QWEN4-MODEL.md)** — what Qwen4-35B-A3B actually is (MoE trunk +
+  20.5B engram/PLE table + MTP), the 2-shard GGUF layout, which quant/engram combination to mount
+  and why (Q4 loops on coding work; Q6+Q8 = the stock speed config; Q8+Q8 = intelligence), the
+  four uncensored variants compared, and why this image uses the PolyStrata `strata-poly` engine
+  instead of the upstream Strata images.
+- **[docs/RUNTIME.md](docs/RUNTIME.md)** — why the run command needs
+  `--ulimit memlock=-1:-1`, `--shm-size 2g` and `--stop-timeout 120`, the host requirements
+  (driver 580+, container toolkit, SSD), and how first start / health checks behave.
+
 ## How the image is put together
 
 The workflow (`.github/workflows/build-image.yml`) assembles a build context and runs the

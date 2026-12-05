@@ -4,4 +4,5 @@
 *.log
 compose.yaml
 README.md
+docs/
 .dockerignore
