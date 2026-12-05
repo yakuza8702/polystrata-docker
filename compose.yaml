@@ -21,12 +21,19 @@ services:
       MTP: ${MTP:-off}                   # on = use the model's MTP draft layer
       VISION: ${VISION:-no}              # yes = also serve picture inputs
       # PARALLEL: ${PARALLEL:-2}         # engine batch slots
+      KV_RESIDENT: ${KV_RESIDENT:-}        # keep N attention-cache rows in VRAM, stream the rest from RAM (e.g. 32768)
       HOST: 0.0.0.0
       PORT: 8080
       API_KEY: ${API_KEY:?set API_KEY in .env (openssl rand -hex 24)}
     volumes:
-      - polystrata-data:/data            # prepared pack (expert profile, tokenizer), MTP layer
+      - polystrata-data:/data            # prepared pack (expert profile, tokenizer), MTP layer.
+                                         # A cache, not state: drop this line to run stateless (llama.cpp-style).
+                                         # With MTP=off the pack rebuilds from the GGUF on every container
+                                         # recreate — minutes, offline — and nothing is kept on the host.
       - ${GGUF_DIR:?set GGUF_DIR in .env (folder with BOTH GGUF shards, e.g. .../UD-Q6_K_XL)}:/models:ro
+      # Use this repo's entrypoint (has the KV_RESIDENT support) with an already-built image:
+      # run `docker compose up -d` from this directory. Remove after the image is rebuilt with it.
+      - ./docker-entrypoint.sh:/usr/local/bin/docker-entrypoint.sh:ro
     deploy:
       resources:
         reservations:

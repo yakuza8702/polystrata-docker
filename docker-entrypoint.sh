@@ -11,6 +11,9 @@
 #   MTP        on | off — use the model's MTP draft layer              (default off)
 #   VISION     yes | no — serve picture inputs                         (default no)
 #   PARALLEL   engine batch slots                                      (default: setup's choice)
+#   KV_RESIDENT  attention-cache rows kept in VRAM; the rest streams from RAM (long contexts on
+#                small cards, e.g. 32768). Setup never adds it for Qwen4, so it goes in as a
+#                user_arg; empty = off                                        (default: empty)
 #   PORT       server port                                             (default 8080)
 #   HOST       listen address                                          (default 0.0.0.0)
 #   API_KEY    key clients must present                                (default: empty)
@@ -26,6 +29,7 @@ VISION=${VISION:-no}
 PORT=${PORT:-8080}
 HOST=${HOST:-0.0.0.0}
 API_KEY=${API_KEY:-}
+KV_RESIDENT=${KV_RESIDENT:-}
 DATA_DIR=${DATA_DIR:-/data/models}
 
 # Find the model: the first shard of the GGUF folder. The engine reads its siblings
@@ -59,6 +63,27 @@ CFG=$(ls -t strata-*.json 2>/dev/null | head -1)
 if [ -z "$CFG" ]; then
   echo "polystrata: setup wrote no config (strata-*.json) — see the log above" >&2
   exit 1
+fi
+if [ -n "$KV_RESIDENT" ]; then
+  echo "polystrata: KV streaming: --kv-resident $KV_RESIDENT (the rest streams from RAM)"
+  CFG="$CFG" KV_RESIDENT="$KV_RESIDENT" .venv/bin/python - <<'PYEOF'
+import json, os
+path = os.environ["CFG"]
+with open(path) as f:
+    cfg = json.load(f)
+ua = list(cfg.get("user_args") or [])
+out, i = [], 0
+while i < len(ua):                      # drop any stale --kv-resident and its value
+    if ua[i] == "--kv-resident":
+        i += 2
+        continue
+    out.append(ua[i])
+    i += 1
+out += ["--kv-resident", str(os.environ["KV_RESIDENT"])]
+cfg["user_args"] = out
+with open(path, "w") as f:
+    json.dump(cfg, f, indent=1)
+PYEOF
 fi
 echo "polystrata: serving $CFG on ${HOST}:${PORT}"
 exec .venv/bin/python serve/server.py --engine strata --config "$CFG" --port "$PORT"

@@ -113,6 +113,7 @@ model — a Q6+Q8 or Q8+Q8 Qwen4 pack is 52–62 GB and streams from SSD/RAM on 
 | `MTP` | `off` | `on` = use the model's MTP draft layer |
 | `VISION` | `no` | `yes` = also serve picture inputs |
 | `PARALLEL` | setup's choice | engine batch slots |
+| `KV_RESIDENT` | *(empty)* | attention-cache rows kept in VRAM, the rest streams from RAM (e.g. `32768`). The fix for `not enough VRAM to grow the attention cache` on long contexts; setup never adds it for Qwen4 on its own, the entrypoint injects it as a `user_arg` |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | listen address |
 | `API_KEY` | *(empty)* | key clients must present |
 
