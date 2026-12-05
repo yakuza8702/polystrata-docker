@@ -1,0 +1,39 @@
+# Strata + Qwen4-35B-A3B on an NVIDIA RTX 3060 12 GB / 32 GB RAM (OMV / Unraid / any Linux x86-64 host).
+#
+#   cp .env.example .env        # then set API_KEY:  openssl rand -hex 24
+#   docker compose up -d
+#   docker compose logs -f      # the first start downloads the model (resumable) and prepares the pack
+#
+# The image comes from the "Build Strata image" workflow in this repository (ghcr.io/<owner>/strata).
+# Point STRATA_IMAGE at another tag to pin a version, e.g. ghcr.io/yakuza8702/strata:0.2.27-cuda13
+services:
+  strata:
+    image: ${STRATA_IMAGE:-ghcr.io/yakuza8702/strata:latest-cuda13}
+    container_name: strata
+    restart: unless-stopped
+    ports:
+      - "${STRATA_BIND:-127.0.0.1}:${STRATA_PORT:-8080}:8080"  # 0.0.0.0 = reachable from other computers (keep the key!)
+    environment:
+      FAMILY: ${FAMILY:-qwen4-35b-a3b}      # Qwen4-35B-A3B family selector
+      MODEL: ${MODEL:-Compact}              # Compact | UD-IQ4_XS | UD-Q4_K_XL | UD-IQ3_XXS  (see .env.example)
+      CONTEXT: ${CONTEXT:-32k}              # 32k keeps RAM usage safe on 32 GB
+      PARALLEL: ${PARALLEL:-1}
+      VISION: ${VISION:-off}                # off saves ~0.9 GB download
+      TUNE: ${TUNE:-skip}
+      API_KEY: ${API_KEY:?set API_KEY in .env (openssl rand -hex 24)}
+    volumes:
+      - strata-data:/data                   # model, prepared pack, presets, key
+      # - /srv/gguf/qwen4:/models:ro        # only if you use MODEL_PATH=/models with files you already have
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    ulimits:
+      memlock: { soft: -1, hard: -1 }       # the engine pins tens of GB of RAM
+    shm_size: 2gb
+    stop_grace_period: 2m                   # let the model unload before docker stop kills it
+volumes:
+  strata-data:

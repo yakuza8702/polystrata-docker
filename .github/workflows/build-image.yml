@@ -1,0 +1,336 @@
+name: Build Strata image
+
+# Manual only: Actions -> "Build Strata image" -> Run workflow.
+#
+# It grabs Niko1221/Strata (the newest release by default), builds the container image on GitHub's
+# runners - nothing is compiled on your own PC - and pushes it to ghcr.io/<owner>/strata.
+#
+#   source mode (default)  compiles the CUDA engine inside the image with upstream's
+#                          tools/docker/Dockerfile.src, trimmed to your card (one CUDA arch, no
+#                          shape engines) and with the GitHub Actions layer cache. ~30-60 min.
+#   ready mode             no compile: upstream's tools/docker/publish.sh assembles the image from
+#                          the engine packages of the release. ~10 min, bigger image.
+#
+# Tags pushed (IMAGE = ghcr.io/<owner>/strata):
+#   IMAGE:<version>-cuda13     the upstream version, e.g. 0.2.27-cuda13  (always)
+#   IMAGE:latest-cuda13        moved when "move latest" is on
+#   IMAGE:latest               release builds only, when "move latest" is on
+#
+# The first push creates the ghcr.io package as PRIVATE. Make it public once:
+#   github.com?owner=... -> Packages -> strata -> Package settings -> Change visibility -> Public
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner label. ubuntu-24.04 = 4 core / 16 GB / ~14 GB disk. A larger runner (ubuntu-latest-8core, -16core) makes the source build faster and roomier.'
+        type: string
+        default: 'ubuntu-24.04'
+      upstream_ref:
+        description: 'Upstream ref to build. Empty = the newest Niko1221/Strata release. You can also give v0.2.27, main, or a commit sha.'
+        type: string
+        default: ''
+      build_mode:
+        description: 'source = compile the engine in the image. ready = no compile, the release engine packages.'
+        type: choice
+        options: [source, ready]
+        default: source
+      cuda_variant:
+        description: 'cuda13 = NVIDIA driver 580 or newer (RTX 20-50). cuda12 = driver 575-579 (GTX 10 / P100 / V100).'
+        type: choice
+        options: [cuda13, cuda12]
+        default: cuda13
+      cuda_architectures:
+        description: 'Source builds only: CUDA architectures. 86 = RTX 3060 (fastest). 89 = RTX 4080/4090. 120 = RTX 50xx. Empty = upstream default 75;80;86;89;120 (much slower build).'
+        type: string
+        default: '86'
+      build_vision:
+        description: 'Source builds only: also compile the picture reader (strata-vision).'
+        type: boolean
+        default: false
+      build_hy4:
+        description: 'Source builds only: also compile the hy4-flash shape engine.'
+        type: boolean
+        default: false
+      build_inkling:
+        description: 'Source builds only: also compile the inkling shape engine.'
+        type: boolean
+        default: false
+      push:
+        description: 'Push to ghcr.io. Off = build only, nothing is published (the image stays on the runner).'
+        type: boolean
+        default: true
+      move_latest:
+        description: 'Also move latest-<variant> (and latest for a release build).'
+        type: boolean
+        default: true
+      force:
+        description: 'Rebuild even when this exact version tag already exists in ghcr.io.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: strata-image
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: Niko1221/Strata
+  IMAGE: ghcr.io/${{ github.repository_owner }}/strata
+
+jobs:
+  plan:
+    name: Resolve the upstream version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+      version: ${{ steps.resolve.outputs.version }}
+      is_release: ${{ steps.resolve.outputs.is_release }}
+      image: ${{ steps.resolve.outputs.image }}
+      tags: ${{ steps.resolve.outputs.tags }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      skip: ${{ steps.resolve.outputs.skip }}
+    steps:
+      - name: Resolve ref, version and the tags to push
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_REF: ${{ inputs.upstream_ref }}
+          VARIANT: ${{ inputs.cuda_variant }}
+          MODE: ${{ inputs.build_mode }}
+          MOVE_LATEST: ${{ inputs.move_latest }}
+          FORCE: ${{ inputs.force }}
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ env.IMAGE }}
+        run: |
+          set -euo pipefail
+          repo_path=$(printf '%s' "$OWNER/strata" | tr '[:upper:]' '[:lower:]')
+
+          ref="$IN_REF"
+          if [ -z "$ref" ]; then
+            ref=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name 2>/dev/null || true)
+            if [ -z "$ref" ] || [ "$ref" = "null" ]; then
+              echo "no release found on $UPSTREAM, falling back to main"
+              ref=main
+            fi
+          fi
+          echo "upstream ref: $ref"
+
+          is_release=false
+          case "$ref" in v[0-9]*.[0-9]*) is_release=true ;; esac
+          if [ "$is_release" = true ]; then
+            version="${ref#v}"
+          else
+            sha=$(gh api "repos/$UPSTREAM/commits/$ref" --jq .sha)
+            ver=$(gh api "repos/$UPSTREAM/contents/engine/CMakeLists.txt?ref=$ref" --jq .content \
+                  | tr -d '\n' | base64 -d \
+                  | sed -n 's/^[[:space:]]*project([^)]*VERSION[[:space:]]*\([0-9][0-9.]*\).*/\1/p' | head -1)
+            version="${ver:-dev}-git-${sha:0:7}"
+          fi
+          echo "version: $version   (release: $is_release)"
+
+          if [ "$MODE" = "ready" ] && [ "$is_release" != true ]; then
+            echo "::error::ready mode needs a release tag (it uses the release engine packages). Give a tag such as v0.2.27, or use source mode."
+            exit 1
+          fi
+
+          tag="$IMAGE:$version-$VARIANT"
+          tags="$tag"
+          if [ "$MOVE_LATEST" = true ]; then
+            tags="$tags,$IMAGE:latest-$VARIANT"
+            [ "$is_release" = true ] && tags="$tags,$IMAGE:latest"
+          fi
+          echo "tags: $tags"
+
+          skip=false
+          if [ "$FORCE" != true ]; then
+            tok=$(curl -sS -u "$OWNER:${GH_TOKEN}" "https://ghcr.io/token?scope=repository:${repo_path}:pull" \
+                  | jq -r '.token // empty' || true)
+            if [ -n "$tok" ]; then
+              code=$(curl -sS -o /dev/null -w '%{http_code}' \
+                -H "Authorization: Bearer $tok" \
+                -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json' \
+                "https://ghcr.io/v2/${repo_path}/manifests/${version}-${VARIANT}" || true)
+              echo "ghcr.io ${version}-${VARIANT}: HTTP $code"
+              [ "$code" = "200" ] && skip=true
+            fi
+          fi
+          if [ "$skip" = true ]; then
+            echo "::notice::${version}-${VARIANT} is already in ghcr.io. Re-run with force=true to rebuild it."
+          fi
+
+          {
+            echo "ref=$ref"
+            echo "version=$version"
+            echo "is_release=$is_release"
+            echo "image=$IMAGE"
+            echo "tags=$tags"
+            echo "tag=$tag"
+            echo "skip=$skip"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ needs.plan.outputs.version }}-${{ inputs.cuda_variant }} (${{ inputs.build_mode }})
+    needs: plan
+    if: ${{ needs.plan.outputs.skip != 'true' }}
+    runs-on: ${{ github.event.inputs.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out upstream ${{ needs.plan.outputs.ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM }}
+          ref: ${{ needs.plan.outputs.ref }}
+          path: upstream
+
+      - name: Upstream commit
+        id: upstream
+        run: echo "sha=$(git -C upstream rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/local/lib/node_modules \
+                      /opt/microsoft /usr/share/swift /usr/local/julia* || true
+          docker system prune -af --volumes >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        if: ${{ inputs.push }}
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+
+      - name: Source build arguments
+        if: ${{ inputs.build_mode == 'source' }}
+        id: srcargs
+        env:
+          COMMIT: ${{ steps.upstream.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          VARIANT: ${{ inputs.cuda_variant }}
+          ARCHS: ${{ inputs.cuda_architectures }}
+          VISION: ${{ inputs.build_vision }}
+          HY4: ${{ inputs.build_hy4 }}
+          INKLING: ${{ inputs.build_inkling }}
+        run: |
+          set -euo pipefail
+          if [ "$VARIANT" = "cuda12" ]; then
+            cuda_image=nvidia/cuda:12.9.2-devel-ubuntu24.04
+          else
+            cuda_image=nvidia/cuda:13.0.0-devel-ubuntu24.04
+          fi
+          vision=0; [ "$VISION" = "true" ] && vision=1
+          hy4=0;   [ "$HY4" = "true" ]     && hy4=1
+          ink=0;   [ "$INKLING" = "true" ] && ink=1
+          {
+            echo "build_args<<STRATA_ARGS"
+            echo "STRATA_COMMIT=$COMMIT"
+            echo "STRATA_VERSION=$VERSION"
+            echo "CUDA_IMAGE=$cuda_image"
+            echo "BUILD_VISION=$vision"
+            echo "BUILD_HY4=$hy4"
+            echo "BUILD_INKLING=$ink"
+            # an empty CUDA_ARCHITECTURES would break the Dockerfile's loops, so it is left out and
+            # the Dockerfile default (75;80;86;89;120) applies
+            [ -n "$ARCHS" ] && echo "CUDA_ARCHITECTURES=$ARCHS"
+            echo "STRATA_ARGS"
+          } >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+      - name: Build from source (compiles the CUDA engine)
+        if: ${{ inputs.build_mode == 'source' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: upstream
+          file: upstream/tools/docker/Dockerfile.src
+          push: ${{ inputs.push }}
+          load: ${{ !inputs.push }}
+          provenance: false
+          tags: ${{ needs.plan.outputs.tags }}
+          build-args: ${{ steps.srcargs.outputs.build_args }}
+          # The layer cache makes a rebuild of an unchanged engine cheap; a new upstream version
+          # still recompiles, but the apt/pip layers and the base image are reused.
+          cache-from: type=gha,scope=strata-${{ inputs.cuda_variant }},ignore-error=true
+          cache-to: type=gha,mode=max,scope=strata-${{ inputs.cuda_variant }},ignore-error=true
+
+      - name: Build from the release engine packages (no compile)
+        if: ${{ inputs.build_mode == 'ready' }}
+        env:
+          REF: ${{ needs.plan.outputs.ref }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          VARIANT: ${{ inputs.cuda_variant }}
+          PUSH: ${{ inputs.push }}
+          MOVE_LATEST: ${{ inputs.move_latest }}
+          IMAGE: ${{ env.IMAGE }}
+        run: |
+          set -euo pipefail
+          cd upstream
+          args="--release-tag $REF --flavors $VARIANT --image $IMAGE --version $VERSION --keep-images"
+          [ "$PUSH" = "true" ] && args="$args --push"
+          [ "$MOVE_LATEST" = "true" ] || args="$args --no-latest"
+          # shellcheck disable=SC2086
+          tools/docker/publish.sh $args
+
+      - name: Add the plain latest tag
+        if: >-
+          ${{ inputs.build_mode == 'ready' && inputs.push && inputs.move_latest
+              && needs.plan.outputs.is_release == 'true' }}
+        env:
+          IMAGE: ${{ env.IMAGE }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker pull "$TAG"
+          docker tag "$TAG" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+
+      - name: Smoke test the image
+        if: ${{ inputs.build_mode == 'source' }}
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          PUSH: ${{ inputs.push }}
+        run: |
+          set -euo pipefail
+          [ "$PUSH" = "true" ] && docker pull "$TAG"
+          # no GPU is needed for this: it only asks the Terminal inside the image for its version
+          docker run --rm --entrypoint /opt/strata/terminal/bin/strata "$TAG" --version
+          docker image inspect "$TAG" --format 'image {{index .RepoDigests 0}} ({{.Size}} bytes)' || true
+
+      - name: Summary
+        if: ${{ always() }}
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          VARIANT: ${{ inputs.cuda_variant }}
+          MODE: ${{ inputs.build_mode }}
+          PUSH: ${{ inputs.push }}
+          ARCHS: ${{ inputs.cuda_architectures }}
+          REF: ${{ needs.plan.outputs.ref }}
+          COMMIT: ${{ steps.upstream.outputs.sha }}
+        run: |
+          {
+            echo "### Strata image"
+            echo "- upstream: \`$REF\` ($COMMIT), mode: \`$MODE\`, pushed: \`$PUSH\`"
+            echo "- version: \`$VERSION\`, CUDA archs: \`${ARCHS:-upstream default}\`"
+            echo "- image: \`$TAG\`"
+            echo ""
+            echo "Pull and run it:"
+            echo '```sh'
+            echo "docker pull $TAG"
+            echo "docker run -d --gpus all -p 127.0.0.1:8080:8080 --ulimit memlock=-1 --shm-size 2g \\"
+            echo "  -v strata-data:/data -e FAMILY=qwen4-35b-a3b -e MODEL=Compact -e API_KEY=change-me strata"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
