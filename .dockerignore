@@ -1,0 +1,7 @@
+.git
+.github
+.env
+*.log
+docker-compose.yml
+README.md
+.dockerignore

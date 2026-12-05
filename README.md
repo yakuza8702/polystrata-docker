@@ -1,105 +1,123 @@
-# strata-docker — Strata container images built on GitHub Actions
+# polystrata-docker — PolyStrata container images built on GitHub Actions
 
-Strata ([Niko1221/Strata](https://github.com/Niko1221/Strata)) with **Qwen4-35B-A3B** support, built as a
-container image **on GitHub's runners** — nothing is compiled on your own PC. Run the workflow by hand,
-it grabs the upstream repository (the newest release by default), builds the image, and pushes it to
-`ghcr.io/<you>/strata` tagged with the upstream version **and** with `latest-*`, so you can always tell
-which build you are running.
+**PolyStrata** ([simplexai-labs/PolyStrata](https://github.com/simplexai-labs/PolyStrata)) with
+**Qwen4-35B-A3B** support, as a container image built **on GitHub's runners** from the upstream's
+**ready-made engine** — nothing is compiled, so a build takes minutes. This is the *fast* `strata-poly`
+engine, not the original Strata one.
 
 ```
-ghcr.io/yakuza8702/strata:0.2.27-cuda13     <- the upstream version
-ghcr.io/yakuza8702/strata:latest-cuda13     <- always the newest build
-ghcr.io/yakuza8702/strata:latest            <- release builds only
+ghcr.io/yakuza8702/polystrata-docker:0.2.20-poly.10   <- the upstream PolyStrata version
+ghcr.io/yakuza8702/polystrata-docker:latest           <- always the newest build
+```
+
+Every build fetches the **newest** upstream release automatically and takes exactly that release's
+prebuilt engine tarball (`strata-poly-linux-x64-cuda13-*.tar.gz`, e.g.
+`strata-poly-linux-x64-cuda13-ba2ae79b8a871167.tar.gz` from `v0.2.20-poly.10`) plus the same tag's
+sources (the Python Terminal). The image tag equals the upstream version, so you can always tell
+which build you are running.
+
+## How the image is put together
+
+The workflow (`.github/workflows/build-image.yml`) assembles a build context and runs the
+`Dockerfile` in this repository — no engine compile anywhere:
+
+| Piece | Where it comes from | In the image |
+|---|---|---|
+| `strata-poly` + `strata-vision` engine (CUDA 13, sm_75/80/86/89/120) | the upstream **release tarball** | `/opt/polystrata/terminal/engine-poly/` |
+| Terminal: `setup.py`, `serve/server.py` (the OpenAI/Anthropic API server), tools | upstream **checkout of the same release tag** | `/opt/polystrata/` |
+| Python venv with the pinned `requirements.txt` | built at image build time | `/opt/polystrata/terminal/.venv` |
+| CUDA runtime libs (`libcublas.so.13`, `libcudart.so.13`) | `nvidia/cuda:13.0.3-runtime-ubuntu24.04` base | system |
+| entrypoint (first-start pack prep, then serve) | this repository | `/usr/local/bin/docker-entrypoint.sh` |
+
+The engine's `BUILD.json` matches the checkout's source hash, so `setup.py` on first start
+**keeps the baked-in engine** — no download, no compile, works offline. Your GGUFs are mounted at
+`/models`; the prepared pack (expert profile, tokenizer) and the MTP layer live in the `/data`
+volume, so rebuilding or recreating the container never redoes them.
+
+## Build it
+
+**Any push to `main` that touches `Dockerfile`, `docker-entrypoint.sh` or the workflow builds a new
+image from the newest upstream release.** Or run it by hand: **Actions → Build PolyStrata image →
+Run workflow** — with `upstream_ref` to pin a tag (e.g. `v0.2.20-poly.10`), `force` to rebuild an
+already-published version, or `push` off for a dry run. A manual run skips versions that are already
+in ghcr.io, so re-running the same version costs nothing.
+
+To build the image locally the same way (Linux x86-64 with Docker):
+
+```sh
+git clone --depth 1 --branch v0.2.20-poly.10 https://github.com/simplexai-labs/PolyStrata.git polystrata
+rm -rf polystrata/.git
+gh release download v0.2.20-poly.10 --repo simplexai-labs/PolyStrata \
+  --pattern 'strata-poly-linux-x64-cuda13-*.tar.gz' --dir /tmp/eng
+mkdir -p engine && tar -xzf /tmp/eng/strata-poly-linux-x64-cuda13-*.tar.gz -C engine
+docker build -t polystrata .        # needs polystrata/ and engine/ next to the Dockerfile
 ```
 
 ## Run it
 
-**Actions → Build Strata image → Run workflow.** Nothing else to configure; the defaults are set for an
-RTX 3060 (12 GB) on driver 580+ with Qwen4-35B-A3B.
-
-| Input | Default | What it does |
-|---|---|---|
-| `upstream_ref` | *(empty)* | Empty = the newest `Niko1221/Strata` release. You can pin `v0.2.27`, or use `main` / a commit sha for an unreleased build. |
-| `build_mode` | `source` | `source` compiles the CUDA engine inside the image (`tools/docker/Dockerfile.src`), ~30–60 min. `ready` skips the compile and assembles the image from the release's prebuilt engine packages, ~10 min (needs a release tag). |
-| `cuda_variant` | `cuda13` | `cuda13` = driver 580+ (RTX 20–50). `cuda12` = driver 575–579 (GTX 10 / P100 / V100). |
-| `cuda_architectures` | `86` | The only thing that really controls build time: one arch (`86` = RTX 3060) instead of upstream's `75;80;86;89;120`. `89` = RTX 40, `120` = RTX 50. |
-| `build_vision` / `build_hy4` / `build_inkling` | off | Extra engines. Off = a much shorter build. Turn them on if you need the picture reader or those shapes. |
-| `push` | on | Off = build only, nothing is published (a dry run). |
-| `move_latest` | on | Also moves `latest-cuda13` (and `latest` for a release build). |
-| `force` | off | Rebuild even when that exact version tag already exists in ghcr.io (otherwise the run is skipped — a second run of the same version costs nothing). |
-| `runner` | `ubuntu-24.04` | 4 core / 16 GB / ~14 GB disk. If the source build runs out of disk, re-run with `ubuntu-latest-8core` or `-16core`. |
-
-Build-time reduction, in the order that matters:
-
-1. **One CUDA architecture** (`86`) instead of five — the engine is compiled once, not five times.
-2. **`BUILD_HY4=0` / `BUILD_INKLING=0`** — two extra engine binaries are not compiled at all.
-3. **GitHub Actions layer cache** (`type=gha`, `mode=max`) — the base image, the apt layer and the pip
-   layer are reused between runs; only the compile is redone for a new upstream version.
-4. **Skip when the tag already exists** — re-running the workflow for an already-built version is free.
-
-> The cache is per branch: it only helps for runs on the branch that created it (normally `main`).
-
-## Use the image on your server
-
 ```sh
-cd /opt/strata-docker          # or clone this repository there
-cp .env.example .env
-sed -i "s/^API_KEY=.*/API_KEY=$(openssl rand -hex 24)/" .env
+cd polystrata-docker
+cp .env.example .env       # set GGUF_DIR (a folder with BOTH GGUF shards) and API_KEY
 docker compose up -d
-docker compose logs -f         # first start downloads the model, then prepares the pack
+docker compose logs -f     # first start prepares the pack (minutes), then serves
 ```
 
-`docker ps` shows `healthy` when the model is loaded. Then:
+Or without compose:
 
 ```sh
-docker exec strata strata monitor --once
-docker exec strata strata launch --show-key --preset docker
-curl -H "Authorization: Bearer $(grep API_KEY .env | cut -d= -f2)" http://127.0.0.1:8080/v1/models
+docker run -d --gpus all -p 127.0.0.1:8080:8080 \
+  --ulimit memlock=-1:-1 --shm-size 2g --stop-timeout 120 \
+  -v polystrata-data:/data -v /path/to/UD-Q6_K_XL:/models:ro \
+  -e API_KEY=$(openssl rand -hex 24) \
+  ghcr.io/yakuza8702/polystrata-docker:latest
 ```
 
-Host requirements: NVIDIA driver **580+** for the `cuda13` image, NVIDIA Container Toolkit installed,
-and ~30 GB of disk for the model. The model, the prepared pack and the API key live in the `strata-data`
-volume, so rebuilding or updating the image never downloads them again.
+Then:
 
-### Which Qwen4 pack on a 12 GB card
+```sh
+docker ps                                       # healthy once the model is loaded
+curl -H "Authorization: Bearer $(grep ^API_KEY .env | cut -d= -f2)" \
+  http://127.0.0.1:8080/v1/chat/completions -d '{"model":"qwen4","messages":[{"role":"user","content":"hi"}]}'
+```
 
-| `MODEL=` | Size | Notes |
+Host requirements: NVIDIA driver **580+** (CUDA 13), NVIDIA Container Toolkit, and disk/RAM for the
+model — a Q6+Q8 or Q8+Q8 Qwen4 pack is 52–62 GB and streams from SSD/RAM on smaller cards.
+`--ulimit memlock=-1:-1` lets the engine pin RAM; `--stop-timeout 120` lets it unload cleanly.
+
+### Settings (environment variables)
+
+| Variable | Default | Meaning |
 |---|---|---|
-| `Compact` | ~11.5 GB | Strata's own Q4 `.strata` build. The recommended Q4 for a 12 GB card and the fastest here (~55–66 tok/s on a 3060, more with the MTP drafter). |
-| `UD-IQ4_XS` | ~20.5 GB | Unsloth Q4 GGUF, middle ground. |
-| `UD-Q4_K_XL` | ~24.7 GB + ~11.5 GB PLE | Best quality; Strata suggests ~64 GB RAM, with 32 GB the excess streams from SSD. |
-| `UD-IQ3_XXS` | smallest | Q3, lowest disk/RAM need. |
-
-Strata's quality yardstick against Q8_0: `UD-Q4_K_XL` 97.7% top-1 agreement (KL 0.015), `UD-IQ3_XXS`
-96.4% (KL 0.034).
+| `GGUF_DIR` | `/models` | the mounted folder with the model's GGUF shards |
+| `CONTEXT` | `131072` | max context tokens (`400000` ran on 32 GB RAM with streaming) |
+| `KV` | `q8_0` | `fp16` (best) \| `q8_0` \| `q4_0` (least RAM) |
+| `MTP` | `off` | `on` = use the model's MTP draft layer |
+| `VISION` | `no` | `yes` = also serve picture inputs |
+| `PARALLEL` | setup's choice | engine batch slots |
+| `PORT` / `HOST` | `8080` / `0.0.0.0` | listen address |
+| `API_KEY` | *(empty)* | key clients must present |
 
 ## First push: make the package public
 
-The first run creates `ghcr.io/<you>/strata` as a **private** package. Either log in on your server:
+The first workflow run creates `ghcr.io/yakuza8702/polystrata-docker` as a **private** package.
+Either `docker login ghcr.io -u yakuza8702` on your server (a classic PAT with `read:packages` is
+enough), or make it public once — **github.com → Packages → polystrata-docker → Package settings →
+Change visibility → Public** — then `docker pull` works without a login.
 
-```sh
-docker login ghcr.io -u <you>            # a classic PAT with read:packages is enough
-```
+## Why not the upstream images
 
-or make it public once — **github.com → your packages → strata → Package settings → Change visibility → Public** —
-then `docker pull ghcr.io/yakuza8702/strata:latest-cuda13` works without a login.
-
-## Why build your own image
-
-Upstream publishes images too (`ghcr.io/niko1221/strata:0.2.27-cuda13`), but they lag behind: their
-workflow is started by hand per release, and the tags for some versions are missing or built from older
-engine packages. This repository rebuilds from upstream source on demand, pinned to one GPU
-architecture, and you control the tags. If you only ever want the newest release with no tuning, the
-upstream image is the shorter path.
+Upstream publishes images too (`ghcr.io/niko1221/strata`), but they carry the **original Strata
+engine** — slow on this machine — and they lag behind. This repository rebuilds from the
+**PolyStrata** releases (`strata-poly` engine) on demand, tags them by upstream version, and you
+control everything.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| The run is skipped instantly | That version tag already exists in ghcr.io. Re-run with `force=true`. |
-| `no space left on device` during the compile | Re-run with a larger runner (`ubuntu-latest-8core`), and keep `build_vision`/`build_hy4`/`build_inkling` off. |
-| The build takes over an hour | `cuda_architectures` is not narrowed to your card, or an extra engine is on. |
-| `ready mode needs a release tag` | `ready` uses the release's engine packages — give a tag such as `v0.2.27`, or use `source`. |
+| A manual run is skipped instantly | That version tag already exists in ghcr.io. Re-run with `force=true`. |
+| `no .gguf files in /models` | The mount is empty or points at the wrong folder — it must contain BOTH shards (`-00001-of-00002.gguf` and `-00002-of-00002.gguf`). |
+| The container stays unhealthy for a long time | Normal on first start: the pack is being prepared and the model loaded. Watch `docker logs polystrata`. |
 | `docker pull` says *not found* / *denied* | The package is still private: see "First push" above. |
-| The container exits at start | `docker logs strata`; the engine's own error is in the container log, not only the server log. |
-| Qwen4 not offered by `FAMILY=qwen4-35b-a3b` | The image predates Strata 0.2.26 (Qwen4 support). Rebuild from a newer upstream tag. |
+| The engine errors at start about the driver | The host driver is older than CUDA 13's (580+). |
+| Qwen4 answers loop or feel dumber | The quant is too small for coding work — use UD-Q5_K_XL or UD-Q6_K_XL with the Q8_0 engram shard. |

@@ -1,29 +1,32 @@
-# Strata + Qwen4-35B-A3B on an NVIDIA RTX 3060 12 GB / 32 GB RAM (OMV / Unraid / any Linux x86-64 host).
+# PolyStrata (the fast strata-poly engine) + your own Qwen4 GGUFs, built by this repository's
+# GitHub Actions workflow from the upstream ready-made engine (nothing compiled).
 #
-#   cp .env.example .env        # then set API_KEY:  openssl rand -hex 24
+#   cp .env.example .env        # then set GGUF_DIR and API_KEY:  openssl rand -hex 24
 #   docker compose up -d
-#   docker compose logs -f      # the first start downloads the model (resumable) and prepares the pack
+#   docker compose logs -f      # the first start prepares the pack (minutes), then serves
 #
-# The image comes from the "Build Strata image" workflow in this repository (ghcr.io/<owner>/strata).
-# Point STRATA_IMAGE at another tag to pin a version, e.g. ghcr.io/yakuza8702/strata:0.2.27-cuda13
+# The image comes from the "Build PolyStrata image" workflow. Pin a version with POLYSTRATA_IMAGE,
+# e.g. ghcr.io/yakuza8702/polystrata-docker:0.2.20-poly.10
 services:
-  strata:
-    image: ${STRATA_IMAGE:-ghcr.io/yakuza8702/strata:latest-cuda13}
-    container_name: strata
+  polystrata:
+    image: ${POLYSTRATA_IMAGE:-ghcr.io/yakuza8702/polystrata-docker:latest}
+    container_name: polystrata
     restart: unless-stopped
     ports:
-      - "${STRATA_BIND:-127.0.0.1}:${STRATA_PORT:-8080}:8080"  # 0.0.0.0 = reachable from other computers (keep the key!)
+      - "${POLYSTRATA_BIND:-127.0.0.1}:${POLYSTRATA_PORT:-8080}:8080"  # 0.0.0.0 = reachable from other computers (keep the key!)
     environment:
-      FAMILY: ${FAMILY:-qwen4-35b-a3b}      # Qwen4-35B-A3B family selector
-      MODEL: ${MODEL:-Compact}              # Compact | UD-IQ4_XS | UD-Q4_K_XL | UD-IQ3_XXS  (see .env.example)
-      CONTEXT: ${CONTEXT:-32k}              # 32k keeps RAM usage safe on 32 GB
-      PARALLEL: ${PARALLEL:-1}
-      VISION: ${VISION:-off}                # off saves ~0.9 GB download
-      TUNE: ${TUNE:-skip}
+      GGUF_DIR: /models                  # the read-only mount below
+      CONTEXT: ${CONTEXT:-131072}        # max context tokens
+      KV: ${KV:-q8_0}                    # fp16 (best) | q8_0 | q4_0 (least RAM)
+      MTP: ${MTP:-off}                   # on = use the model's MTP draft layer
+      VISION: ${VISION:-no}              # yes = also serve picture inputs
+      # PARALLEL: ${PARALLEL:-2}         # engine batch slots
+      HOST: 0.0.0.0
+      PORT: 8080
       API_KEY: ${API_KEY:?set API_KEY in .env (openssl rand -hex 24)}
     volumes:
-      - strata-data:/data                   # model, prepared pack, presets, key
-      # - /srv/gguf/qwen4:/models:ro        # only if you use MODEL_PATH=/models with files you already have
+      - polystrata-data:/data            # prepared pack (expert profile, tokenizer), MTP layer
+      - ${GGUF_DIR:?set GGUF_DIR in .env (folder with BOTH GGUF shards, e.g. .../UD-Q6_K_XL)}:/models:ro
     deploy:
       resources:
         reservations:
@@ -32,8 +35,9 @@ services:
               count: all
               capabilities: [gpu]
     ulimits:
-      memlock: { soft: -1, hard: -1 }       # the engine pins tens of GB of RAM
+      memlock: { soft: -1, hard: -1 }    # the engine pins tens of GB of RAM
     shm_size: 2gb
-    stop_grace_period: 2m                   # let the model unload before docker stop kills it
+    stop_grace_period: 2m                # let the model unload before docker stop kills it
+
 volumes:
-  strata-data:
+  polystrata-data:

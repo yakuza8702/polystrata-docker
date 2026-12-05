@@ -1,2 +1,6 @@
 .env
 *.log
+
+# build context assembled by the workflow (never committed)
+engine/
+polystrata/
