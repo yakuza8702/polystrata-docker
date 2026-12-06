@@ -7,9 +7,16 @@ repository needs to change in that upstream code — but cannot do through `dock
 repository's patches to the upstream sources"** step applies every `*.patch` in this directory to the clone
 with `git apply` right after it is checked out, so the change is baked into the image.
 
-`git apply` is used deliberately: it works without a `.git` (the workflow removes `polystrata/.git` to keep
-the build context small) and it fails the whole build if any hunk does not apply, so a stale patch is
-caught immediately instead of shipping a half-applied image.
+The workflow applies them with `git apply --verbose --directory=polystrata` **from the repository root**,
+followed by `git apply --directory=polystrata --reverse --check`, which proves each patch really took
+effect — so a stale patch, or a patch that applied nowhere, fails the build instead of shipping an
+unpatched image.
+
+> **Do not run `git apply` from inside `polystrata/`.** That folder has no `.git` (the workflow removes it
+to keep the build context small), so git finds *this* repository one level up and silently **skips** a
+patch whose paths are not relative to that subdirectory — `Skipped patch 'terminal/serve/server.py'.`,
+exit 0, build green, image unpatched. That is exactly how run #6 shipped an unpatched `server.py`
+(fixed by applying from the root with `--directory=polystrata`).
 
 ## Current patches
 

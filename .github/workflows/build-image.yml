@@ -136,12 +136,19 @@ jobs:
           # polystrata/ is a fresh clone of the upstream at the release tag (the step above). This repository's
           # deltas to that upstream code — the ones that cannot go through docker-entrypoint.sh or the config —
           # live in patches/ as git-format patches and are applied here, so they are baked into the image.
-          # git apply works without a .git (it was just removed). A patch that no longer matches the upstream
-          # fails the build: regenerate it against the new tag, see patches/README.md.
+          #
+          # Apply from the repo root with --directory=polystrata, NOT from inside the clone: polystrata/ has no
+          # .git (the checkout step removed it), so git finds THIS repository one level up and silently SKIPS a
+          # patch whose paths are not relative to that subdirectory — "Skipped patch ...", exit 0 — which is how
+          # run #6 shipped an unpatched server.py. The --reverse --check below proves each patch really took
+          # effect, so a silent miss fails the build. A patch that no longer matches the upstream fails at the
+          # apply itself: regenerate it against the new tag, see patches/README.md.
           for p in patches/*.patch; do
             [ -e "$p" ] || continue
             echo "applying $p to polystrata/"
-            ( cd polystrata && git apply --verbose "../$p" )
+            git apply --verbose --directory=polystrata "$p"
+            git apply --directory=polystrata --reverse --check "$p" \
+              || { echo "::error::$p did not take effect in polystrata/"; exit 1; }
           done
 
       - name: Set up Docker Buildx
