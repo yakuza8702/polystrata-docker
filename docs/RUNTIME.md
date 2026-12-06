@@ -227,22 +227,35 @@ Where = `setup` (a `setup.py` flag) / `user` (write to config `user_args`) / `en
 
 ### Safe baseline for a 12 GB card / 51 GiB RAM (Qwen4-35B-A3B)
 
+**BasinKV sparse — current choice (near-constant decode at long context):**
+
 ```ini
-CONTEXT=400000
-KV=fp16
+CONTEXT=256000
+KV=fp16                # ignored: --basinkv manages its own FP16 hot slab + quantized host tier
 MTP=on
 VISION=no
-PARALLEL=1
-KV_RESIDENT=32768
+PARALLEL=1             # required: BasinKV is single-sequence (--batch 0)
+KV_RESIDENT=           # empty: BasinKV supersedes --kv-resident
 API_MONITOR=on
-EXTRA_SETUP_FLAGS=--vram-reserve-mib 1536 --kv-streaming on
-EXTRA_USER_ARGS=--conversation-cache-mib 0 --stage-read-mib 512 --vram-pool --stage-ring 1 --stage-next 1 --prompt-batch 512
+EXTRA_SETUP_FLAGS=--basinkv --basinkv-kv-quant int8 --basinkv-index quest
+EXTRA_USER_ARGS=--conversation-cache-mib 0 --vram-pool --stage-ring 1 --stage-next 1 --prompt-batch 512
 ```
 
-`--vram-reserve-mib` leaves room for attention growth and prompt buffers; `--conversation-cache-mib 0`
-frees ~8 GiB and stops swap; `--stage-read-mib 512` addresses the 562 MiB prompt-buffer shortfall;
-`--stage-ring/--stage-next` speed up prompt reads; `KV=fp16` and no `--kv-whole`/`--basinkv` preserve
-exact full-context attention. Verify after a start:
+`--basinkv` keeps a fixed ~2048-token FP16 hot slab in VRAM (84–204 MiB at 256K) and stores the full
+history in pinned RAM quantized to int8 (`--basinkv-kv-quant`; `wht_int4` is ~2× smaller), with a Quest
+INT8 block index prefetching the top-scoring cold blocks — decode stays near-constant and VRAM KV is
+fixed, but attention past the hot slab is **approximate** (NIAH 100% in upstream tests to 256K). Setup
+omits `--kv` and supersedes `--kv-resident` when `--basinkv` is on. `--conversation-cache-mib 0` frees
+RAM; the staging flags speed up prompt reads (orthogonal to the KV mode).
+
+**Exact alternative — every token attended, linear decode slowdown as context grows:**
+`CONTEXT=400000`, `KV=fp16`, `KV_RESIDENT=32768`, no `--basinkv`,
+`EXTRA_SETUP_FLAGS=--vram-reserve-mib 1536 --kv-streaming on`,
+`EXTRA_USER_ARGS=--conversation-cache-mib 0 --stage-read-mib 512 --vram-pool --stage-ring 1 --stage-next 1 --prompt-batch 512`.
+`--vram-reserve-mib` leaves room for attention growth and prompt buffers; `--stage-read-mib 512`
+addresses the 562 MiB prompt-buffer shortfall at 400K.
+
+Verify after a start:
 
 ```sh
 docker exec polystrata sh -c 'tr "\0" "\n" < /proc/1/environ | grep -E "EXTRA_SETUP_FLAGS|EXTRA_USER_ARGS"'
