@@ -119,6 +119,7 @@ model — a Q6+Q8 or Q8+Q8 Qwen4 pack is 52–62 GB and streams from SSD/RAM on 
 | `VISION` | `no` | `yes` = also serve picture inputs |
 | `PARALLEL` | setup's choice | engine batch slots |
 | `KV_RESIDENT` | *(empty)* | attention-cache rows kept in VRAM, the rest streams from RAM (e.g. `32768`). The fix for `not enough VRAM to grow the attention cache` on long contexts; setup never adds it for Qwen4 on its own, the entrypoint injects it as a `user_arg` |
+| `API_MONITOR` | *(empty)* | `on` = keep the last 100 requests' prompts and answers in memory, readable at `/api-monitor` and `GET /api/requests`. The engine log carries **no reply text**, so this is the only way to see what the model actually wrote. Setup has no flag for it, so the entrypoint writes it into the config after setup — it would not survive a recreate otherwise. In memory only: lost on restart |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | listen address |
 | `API_KEY` | *(empty)* | key clients must present |
 

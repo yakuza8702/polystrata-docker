@@ -14,6 +14,11 @@
 #   KV_RESIDENT  attention-cache rows kept in VRAM; the rest streams from RAM (long contexts on
 #                small cards, e.g. 32768). Setup never adds it for Qwen4, so it goes in as a
 #                user_arg; empty = off                                        (default: empty)
+#   API_MONITOR  on | off — keep the last 100 requests' prompts and answers in memory for
+#                /api-monitor and GET /api/requests. Setup never turns it on, and the config is
+#                rewritten from scratch on every container recreate, so the entrypoint writes it
+#                back the same way it does KV_RESIDENT; empty = leave setup's choice (off)
+#                                                                                    (default: empty)
 #   PORT       server port                                             (default 8080)
 #   HOST       listen address                                          (default 0.0.0.0)
 #   API_KEY    key clients must present                                (default: empty)
@@ -30,6 +35,7 @@ PORT=${PORT:-8080}
 HOST=${HOST:-0.0.0.0}
 API_KEY=${API_KEY:-}
 KV_RESIDENT=${KV_RESIDENT:-}
+API_MONITOR=${API_MONITOR:-}
 DATA_DIR=${DATA_DIR:-/data/models}
 
 # Find the model: the first shard of the GGUF folder. The engine reads its siblings
@@ -81,6 +87,30 @@ while i < len(ua):                      # drop any stale --kv-resident and its v
     i += 1
 out += ["--kv-resident", str(os.environ["KV_RESIDENT"])]
 cfg["user_args"] = out
+with open(path, "w") as f:
+    json.dump(cfg, f, indent=1)
+PYEOF
+fi
+
+# The same reason for api_monitor: setup.py writes the config from scratch on every recreate, so a
+# key it does not know about (it has no --api-monitor flag) would be lost with the container.
+# Written into the config rather than passed as --api-monitor so that it also shows up in, and can
+# be toggled from, PolyStrata's own Settings view (runconfig's EDITABLE list).
+if [ -n "$API_MONITOR" ]; then
+  MONITOR=$(printf '%s' "$API_MONITOR" | tr 'A-Z' 'a-z')   # ON / True / YES all mean the same
+  case "$MONITOR" in
+    on|true|1|yes) MONITOR=true ;;
+    off|false|0|no) MONITOR=false ;;
+    *) echo "polystrata: API_MONITOR must be on or off, not '$API_MONITOR'" >&2; exit 1 ;;
+  esac
+  echo "polystrata: api_monitor $API_MONITOR (records the last 100 requests' prompts and answers in memory)"
+  CFG="$CFG" API_MONITOR="$MONITOR" .venv/bin/python - <<'PYEOF'
+import json, os
+path = os.environ["CFG"]
+with open(path) as f:
+    cfg = json.load(f)
+# A real JSON boolean: server.py tests `cfg.get("api_monitor") is True`, so the string "true" is not enough.
+cfg["api_monitor"] = os.environ["API_MONITOR"] == "true"
 with open(path, "w") as f:
     json.dump(cfg, f, indent=1)
 PYEOF
