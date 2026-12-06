@@ -112,7 +112,7 @@ model — a Q6+Q8 or Q8+Q8 Qwen4 pack is 52–62 GB and streams from SSD/RAM on 
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GGUF_DIR` | `/models` | the mounted folder with the model's GGUF shards |
+| `GGUF_DIR` | `/models` | the mounted folder: one model's GGUF shards, or a root of tier folders — every direct subdirectory with a `*-00001-of-*.gguf` is one model (see *Multiple models*) |
 | `CONTEXT` | `131072` | max context tokens (`400000` ran on 32 GB RAM with streaming) |
 | `KV` | `q8_0` | `fp16` (best) \| `q8_0` \| `q4_0` (least RAM) |
 | `MTP` | `off` | `on` = use the model's MTP draft layer |
@@ -122,8 +122,43 @@ model — a Q6+Q8 or Q8+Q8 Qwen4 pack is 52–62 GB and streams from SSD/RAM on 
 | `API_MONITOR` | *(empty)* | `on` = keep the last 100 requests' prompts and answers in memory, readable at `/api-monitor` and `GET /api/requests`. The engine log carries **no reply text**, so this is the only way to see what the model actually wrote. Setup has no flag for it, so the entrypoint writes it into the config after setup — it would not survive a recreate otherwise. In memory only: lost on restart |
 | `EXTRA_SETUP_FLAGS` | *(empty)* | space-separated `setup.py` flags appended to the first-start setup call — e.g. `--vram-reserve-mib 1536 --kv-streaming on`. Only effective on first start / recreate; a flag here wins over the explicit vars above. Allowed flags derived from the installed `setup.py --help` at start (catalogue: docs/RUNTIME.md) |
 | `EXTRA_USER_ARGS` | *(empty)* | space-separated engine (`strata-poly`) flags written into the run config's `user_args` after setup — e.g. `--conversation-cache-mib 0 --stage-read-mib 512 --vram-pool`. `user_args` is carried over by setup.py across recreates, so these survive and are deduped on every start. Allowed flags derived from the installed `strata-poly --help` at start (catalogue: docs/RUNTIME.md) |
+| `MODEL_DEFAULT` | *(empty)* | which detected model to serve when several are mounted: its config file name, config stem, `model_name` or `display_name`, exactly (case aside) — the same names a request's `"model"` may use. Empty = the newest config (the old behaviour) |
+| `LAZY_LOAD` | `on` | `on` = write `lazy_load` + `switch_on_request` into the served config: the server starts idle, and the first request — naming whichever installed model it likes — loads it. `off` = the default model loads at start (the old behaviour) |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | listen address |
 | `API_KEY` | *(empty)* | key clients must present |
+
+### Multiple models and on-demand switching
+
+Point `GGUF_DIR` at a **root folder** whose direct subdirectories each hold one model's
+GGUF shards, and every model is detected, set up and served alongside the others:
+
+```
+/srv/models/polystrata-model/          <- GGUF_DIR, mounted at /models:ro
+├── Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS/     <- one tier: *-00001-of-*.gguf + its siblings
+│   ├── Qwen4-...-IQ3_XXS-00001-of-00002.gguf
+│   ├── Qwen4-...-IQ3_XXS-00002-of-00002.gguf   (PLE/engram shard)
+│   └── mmproj-BF16.gguf                          (hardlink, for VISION=yes)
+├── Qwen4-35B-A3B-abliterated-UD-Q5_K_XL/
+│   └── ... same pattern
+└── Qwen4-35B-A3B-vision-file/         <- no *-00001 shard → skipped automatically
+    └── mmproj-BF16.gguf               (the shared source of the hardlinks)
+```
+
+- Each tier folder is set up on first start (and re-set up after a container recreate —
+  the configs live in the container filesystem, the packs on the `/data` volume make the
+  re-run cheap: no downloads, no compile). A tier whose config already exists is skipped.
+- With `VISION=yes`, every tier folder needs its own `mmproj-BF16.gguf` **before** the
+  first setup (setup with `--custom-gguf` reads it from the folder and cannot write to a
+  read-only mount). One file in the vision folder, hardlinked into each tier, costs zero
+  extra space; the same trick shares the byte-identical PLE `-00002` shard across tiers
+  (verify `sha256sum` first — `--custom-gguf` skips SHA checks).
+- Requests name any installed model — its `model_name`, `display_name` or config file
+  name, exactly, case aside (e.g. `"model":"Qwen4-35B-A3B-abliterated-UD-Q5_K_XL"`).
+  All installed models appear in `GET /v1/models`; a request naming one loads it and the
+  engine restarts onto it (~8–16 s), so only one model is ever in memory.
+- `LAZY_LOAD=on` (default): the server starts with nothing loaded; the first request —
+  or `POST /v1/load {"model":"..."}` — loads the named model. `MODEL_DEFAULT` picks
+  which config is served when several are mounted (empty = the newest, as before).
 
 ### Advanced flags
 
@@ -162,7 +197,8 @@ control everything.
 | Symptom | Fix |
 |---|---|
 | A manual run is skipped instantly | That version tag already exists in ghcr.io. Re-run with `force=true`. |
-| `no .gguf files in /models` | The mount is empty or points at the wrong folder — it must contain BOTH shards (`-00001-of-00002.gguf` and `-00002-of-00002.gguf`). |
+| `no .gguf files in /models` | The mount is empty or points at the wrong folder — it must contain BOTH shards (`-00001-of-00002.gguf` and `-00002-of-00002.gguf`), directly or in its tier subdirectories. |
+| A mounted model never appears in `/v1/models` | Its folder has no `*-00001-of-*.gguf` (only the second shard, or only an mmproj) — the tier is skipped at startup; check `docker logs polystrata` for the folder list. |
 | The container stays unhealthy for a long time | Normal on first start: the pack is being prepared and the model loaded. Watch `docker logs polystrata`. |
 | `docker pull` says *not found* / *denied* | The package is still private: see "First push" above. |
 | The engine errors at start about the driver | The host driver is older than CUDA 13's (580+). |

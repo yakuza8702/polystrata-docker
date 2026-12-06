@@ -15,13 +15,15 @@ services:
     ports:
       - "${POLYSTRATA_BIND:-127.0.0.1}:${POLYSTRATA_PORT:-8080}:8080"  # 0.0.0.0 = reachable from other computers (keep the key!)
     environment:
-      GGUF_DIR: /models                  # the read-only mount below
+      GGUF_DIR: /models                  # the read-only mount below: one model folder, or a root of tier folders (each subdir = one model)
       CONTEXT: ${CONTEXT:-131072}        # max context tokens
       KV: ${KV:-q8_0}                    # fp16 (best) | q8_0 | q4_0 (least RAM)
       MTP: ${MTP:-off}                   # on = use the model's MTP draft layer
       VISION: ${VISION:-no}              # yes = also serve picture inputs
       # PARALLEL: ${PARALLEL:-2}         # engine batch slots
       KV_RESIDENT: ${KV_RESIDENT:-}        # keep N attention-cache rows in VRAM, stream the rest from RAM (e.g. 32768)
+      MODEL_DEFAULT: ${MODEL_DEFAULT:-}    # which detected model to serve by default (config name / stem / model_name / display_name); empty = newest
+      LAZY_LOAD: ${LAZY_LOAD:-on}          # on = start idle, first request (naming any installed model) loads it; off = load the default model at start
       API_MONITOR: ${API_MONITOR:-}        # on = keep the last 100 requests (in memory AND appended to /data/api-monitor.jsonl, so they survive a restart) for /api-monitor
       # API_MONITOR_FILE: ${API_MONITOR_FILE:-}  # append them somewhere else; unset/empty = /data/api-monitor.jsonl, "off" = memory only
       EXTRA_SETUP_FLAGS: ${EXTRA_SETUP_FLAGS:-}   # space-separated setup.py flags on first start (e.g. --vram-reserve-mib 1536); docs/RUNTIME.md
@@ -34,7 +36,7 @@ services:
                                          # A cache, not state: drop this line to run stateless (llama.cpp-style).
                                          # With MTP=off the pack rebuilds from the GGUF on every container
                                          # recreate — minutes, offline — and nothing is kept on the host.
-      - ${GGUF_DIR:?set GGUF_DIR in .env (folder with BOTH GGUF shards, e.g. .../UD-Q6_K_XL)}:/models:ro
+      - ${GGUF_DIR:?set GGUF_DIR in .env (a model folder with BOTH GGUF shards, or a root of model folders)}:/models:ro
       # Use this repo's entrypoint (has the KV_RESIDENT and API_MONITOR support) with an already-built
       # image: run `docker compose up -d` from this directory. Remove after the image is rebuilt with it.
       # WITHOUT this mount the image's own baked-in entrypoint runs, and both knobs are silently ignored.

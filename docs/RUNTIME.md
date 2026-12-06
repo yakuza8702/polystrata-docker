@@ -262,6 +262,22 @@ docker exec polystrata sh -c 'tr "\0" "\n" < /proc/1/environ | grep -E "EXTRA_SE
 docker exec polystrata sh -c 'cat /opt/polystrata/terminal/strata-*.json'   # user_args holds the injected flags
 ```
 
+## Multiple models, lazy loading and on-demand switching
+
+The entrypoint detects **every model folder** under `GGUF_DIR` (every direct subdirectory
+holding a `*-00001-of-*.gguf`), runs the setup for each one that has no config yet, and
+writes `"lazy_load": true` and `"switch_on_request": true` into the served config. The
+server then starts with nothing in memory; the first generation request — naming whichever
+installed model it likes in `"model"` — loads that model, and `GET /v1/models` lists all
+of them. Only one model is ever in memory: switching restarts the engine (~8–16 s with
+files in page cache). `KV_RESIDENT`/`API_MONITOR`/`EXTRA_USER_ARGS` are applied to **every**
+config, because a switch runs the newly loaded model's own config.
+
+`LAZY_LOAD=off` restores the old behaviour (the default model loads at start; switching
+still works). `MODEL_DEFAULT` picks which config is served when several are mounted —
+its config file name, stem, `model_name` or `display_name`, exactly (case aside); empty
+means the newest config, as before.
+
 ## Where these are already set
 
 - `compose.yaml`: `ulimits.memlock`, `shm_size: 2gb`, `stop_grace_period: 2m` — use compose and you
