@@ -24,6 +24,8 @@ services:
       KV_RESIDENT: ${KV_RESIDENT:-}        # keep N attention-cache rows in VRAM, stream the rest from RAM (e.g. 32768)
       API_MONITOR: ${API_MONITOR:-}        # on = keep the last 100 requests (in memory AND appended to /data/api-monitor.jsonl, so they survive a restart) for /api-monitor
       # API_MONITOR_FILE: ${API_MONITOR_FILE:-}  # append them somewhere else; unset/empty = /data/api-monitor.jsonl, "off" = memory only
+      EXTRA_SETUP_FLAGS: ${EXTRA_SETUP_FLAGS:-}   # space-separated setup.py flags on first start (e.g. --vram-reserve-mib 1536); docs/RUNTIME.md
+      EXTRA_USER_ARGS: ${EXTRA_USER_ARGS:-}      # space-separated engine flags -> config user_args, survive recreate (e.g. --conversation-cache-mib 0); docs/RUNTIME.md
       HOST: 0.0.0.0
       PORT: 8080
       API_KEY: ${API_KEY:?set API_KEY in .env (openssl rand -hex 24)}

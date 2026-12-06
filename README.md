@@ -120,8 +120,28 @@ model — a Q6+Q8 or Q8+Q8 Qwen4 pack is 52–62 GB and streams from SSD/RAM on 
 | `PARALLEL` | setup's choice | engine batch slots |
 | `KV_RESIDENT` | *(empty)* | attention-cache rows kept in VRAM, the rest streams from RAM (e.g. `32768`). The fix for `not enough VRAM to grow the attention cache` on long contexts; setup never adds it for Qwen4 on its own, the entrypoint injects it as a `user_arg` |
 | `API_MONITOR` | *(empty)* | `on` = keep the last 100 requests' prompts and answers in memory, readable at `/api-monitor` and `GET /api/requests`. The engine log carries **no reply text**, so this is the only way to see what the model actually wrote. Setup has no flag for it, so the entrypoint writes it into the config after setup — it would not survive a recreate otherwise. In memory only: lost on restart |
+| `EXTRA_SETUP_FLAGS` | *(empty)* | space-separated `setup.py` flags appended to the first-start setup call — e.g. `--vram-reserve-mib 1536 --kv-streaming on`. Only effective on first start / recreate; a flag here wins over the explicit vars above. Allow-listed against `setup.py --help` (full catalogue: docs/RUNTIME.md) |
+| `EXTRA_USER_ARGS` | *(empty)* | space-separated engine (`strata-poly`) flags written into the run config's `user_args` after setup — e.g. `--conversation-cache-mib 0 --stage-read-mib 512 --vram-pool`. `user_args` is carried over by setup.py across recreates, so these survive and are deduped on every start. Allow-listed against `strata-poly --help` (full catalogue: docs/RUNTIME.md) |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | listen address |
 | `API_KEY` | *(empty)* | key clients must present |
+
+### Advanced flags
+
+Every engine and setup flag runs at its documented default when unset; the two passthrough variables
+above are how you override any of them without hand-editing the config. Rules of thumb:
+
+- **Engine-only flags belong in `EXTRA_USER_ARGS`**, not `EXTRA_SETUP_FLAGS`: `setup.py` regenerates
+  `args` from scratch on every recreate, but carries `user_args` over — and hand-set `user_args` win
+  over generated ones. The entrypoint injects them into `user_args` after setup and removes the old
+  occurrence of each flag first, so a changed value is applied cleanly on every recreate.
+- Flags available in both places (e.g. `--vram-reserve-mib`) can go in either; never set the same flag
+  in both lists — the `EXTRA_SETUP_FLAGS` copy is appended last and wins at setup time.
+- Keep `PARALLEL=1` on small cards: in engine 0.1.66 `--batch N > 0` zeroes `--kv-resident`, forcing
+  the whole context into VRAM (`no VRAM for a prompt's buffers`). Exposing the flags does not change
+  that engine rule.
+
+Full flag-by-flag catalogue (what each argument does, with defaults): **docs/RUNTIME.md § "Advanced
+flags"** — or `setup.py --help` / `strata-poly --help` inside the container.
 
 ## First push: make the package public
 
