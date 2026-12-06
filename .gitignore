@@ -4,3 +4,6 @@
 # build context assembled by the workflow (never committed)
 engine/
 polystrata/
+
+# investigation handoff notes (moved here 2026-12-06; never committed)
+handoff-notes/
