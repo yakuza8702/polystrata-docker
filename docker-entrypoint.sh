@@ -27,13 +27,16 @@
 #   HOST       listen address                                          (default 0.0.0.0)
 #   API_KEY    key clients must present                                (default: empty)
 #   DATA_DIR   where the prepared pack lives (keep it on a volume)     (default /data/models)
-#   EXTRA_SETUP_FLAGS  space-separated setup.py flags, appended to the first-start setup call
-#                      (allow-listed against setup.py --help; later flags override the explicit env vars
-#                      above). Setup regenerates "args" on every recreate, so engine-only flags do not
-#                      belong here — use EXTRA_USER_ARGS. See docs/RUNTIME.md. (default: empty)
-#   EXTRA_USER_ARGS  space-separated engine flags written into the run config's "user_args" after setup,
-#                    deduped on every recreate; user_args is carried over by setup.py, so they survive.
-#                    Allow-listed against strata-poly --help. See docs/RUNTIME.md. (default: empty)
+#   EXTRA_SETUP_FLAGS  space-separated setup.py flags, appended to the first-start setup call.
+#                      The allowed flags are derived from the installed setup.py --help at start,
+#                      so whatever the current release accepts is accepted; later flags override
+#                      the explicit env vars above. Setup regenerates "args" on every recreate, so
+#                      engine-only flags do not belong here — use EXTRA_USER_ARGS.
+#                      See docs/RUNTIME.md.                                   (default: empty)
+#   EXTRA_USER_ARGS  space-separated engine flags written into the run config's "user_args" after
+#                    setup, deduped on every recreate; user_args is carried over by setup.py, so
+#                    they survive. The allowed flags are derived from the installed strata-poly
+#                    --help at start. See docs/RUNTIME.md.                     (default: empty)
 set -eu
 
 ROOT=/opt/polystrata
@@ -51,8 +54,8 @@ DATA_DIR=${DATA_DIR:-/data/models}
 EXTRA_SETUP_FLAGS=${EXTRA_SETUP_FLAGS:-}
 EXTRA_USER_ARGS=${EXTRA_USER_ARGS:-}
 
-# Allow-list of setup.py flags EXTRA_SETUP_FLAGS may carry (setup.py --help catalogue, documented in
-# docs/RUNTIME.md). Anything else starting with "--" is refused.
+# Fallback list of setup.py flags for EXTRA_SETUP_FLAGS, used only when `setup.py --help` cannot be
+# read at start; normally the allowed flags are derived from the installed setup.py itself.
 SETUP_FLAG_ALLOWLIST="--family --model --context --rope-scaling --rope-scale --kv --vision --vision-tokens \
 --experimental-speed-projection --port --gpu --gpus --gpu-roles --layer-split --no-remote-expert-opt \
 --host --api-key --no-browser --browser --data-dir --move-data --set-default-data-dir --models-dir \
@@ -88,15 +91,22 @@ if ! ls strata-*.json >/dev/null 2>&1; then
   [ -n "${PARALLEL:-}" ] && set -- "$@" --parallel "$PARALLEL"
   [ -n "$API_KEY" ] && set -- "$@" --api-key "$API_KEY"
   if [ -n "$EXTRA_SETUP_FLAGS" ]; then
+    # Derive the allowed flags from the installed setup.py itself, so a new upstream release's
+    # flags are accepted without editing this file; the baked-in list is only a fallback.
+    derived=$(.venv/bin/python setup.py --help 2>/dev/null | grep -oE -- '--[A-Za-z][A-Za-z0-9-]*' | sort -u | tr '\n' ' ')
+    if [ -z "$derived" ]; then
+      echo "polystrata: warning: setup.py --help unreadable — falling back to the baked-in flag list" >&2
+      derived="$SETUP_FLAG_ALLOWLIST"
+    fi
     # set -f: no pathname expansion while splitting/validating — a "*" in the value must never
     # become filenames. Word splitting still happens, which is what the space-separated list needs.
     set -f
     for tok in $EXTRA_SETUP_FLAGS; do
       case "$tok" in
         --*)
-          case " $SETUP_FLAG_ALLOWLIST " in
+          case " $derived " in
             *" $tok "*) ;;
-            *) echo "polystrata: EXTRA_SETUP_FLAGS: unknown setup.py flag '$tok' — see docs/RUNTIME.md (Advanced flags) or run setup.py --help" >&2
+            *) echo "polystrata: EXTRA_SETUP_FLAGS: unknown setup.py flag '$tok' — the installed setup.py does not list it (docs/RUNTIME.md, Advanced flags)" >&2
                exit 1 ;;
           esac
           ;;
@@ -150,13 +160,14 @@ fi
 if [ -n "$EXTRA_USER_ARGS" ]; then
   echo "polystrata: extra engine flags -> user_args: $EXTRA_USER_ARGS"
   CFG="$CFG" EXTRA_USER_ARGS="$EXTRA_USER_ARGS" .venv/bin/python - <<'PYEOF'
-import json, os, re, sys
+import json, os, re, subprocess, sys
 
 path = os.environ["CFG"]
 raw = os.environ.get("EXTRA_USER_ARGS", "")
-# Allow-list of strata-poly engine flags (strata-poly --help catalogue, documented in
-# docs/RUNTIME.md). Anything else is refused.
-ALLOW = set("""--max-context --threads --vram-reserve-mib --vram-pool --layer-split --expert-gpu
+# Fallback list of strata-poly engine flags, used only when the engine's --help cannot be read;
+# normally the allowed flags are derived from the installed engine itself, so whatever the current
+# strata-poly release accepts is accepted without editing this file.
+FALLBACK = set("""--max-context --threads --vram-reserve-mib --vram-pool --layer-split --expert-gpu
 --expert-gpu-reserve-mib --expert-profile --no-gpu-experts --any-node --pin-workers --window --lookup
 --no-draft --draft-model --dflash2 --draft-vocab --no-graphs --kv-whole --kv-resident --basinkv
 --basinkv-resident --basinkv-cap --basinkv-index --basinkv-kv-quant --basinkv-alpha --basinkv-beta
@@ -171,6 +182,25 @@ ALLOW = set("""--max-context --threads --vram-reserve-mib --vram-pool --layer-sp
 --no-prompt-int8""".split())
 SAFE = re.compile(r"^[A-Za-z0-9_.:=/@,+-]+$")   # inert value characters only (no glob/metacharacters)
 
+# The engine binary named by the config ("exe"), so the derived list matches the installed engine.
+engine = "/opt/polystrata/terminal/engine-poly/strata-poly"
+try:
+    with open(path) as f:
+        engine = json.load(f).get("exe") or engine
+except Exception:
+    pass
+derived = set()
+try:
+    out = subprocess.run([engine, "--help"], capture_output=True, text=True, timeout=60).stdout
+    derived = set(re.findall(r"--[A-Za-z][A-Za-z0-9-]*", out))
+except Exception:
+    pass
+if derived:
+    ALLOW = derived
+else:
+    ALLOW = FALLBACK
+    print("polystrata: warning: strata-poly --help unreadable — falling back to the baked-in flag list", file=sys.stderr)
+
 tokens = raw.split()
 pairs, i = [], 0
 while i < len(tokens):
@@ -178,8 +208,7 @@ while i < len(tokens):
     if not tok.startswith("--"):
         sys.exit("polystrata: EXTRA_USER_ARGS: '%s' is not a flag — flags start with --" % tok)
     if tok not in ALLOW:
-        sys.exit("polystrata: EXTRA_USER_ARGS: unknown engine flag '%s' — see docs/RUNTIME.md" \
-                 " (Advanced flags) or strata-poly --help" % tok)
+        sys.exit("polystrata: EXTRA_USER_ARGS: unknown engine flag '%s' — the installed strata-poly does not list it (docs/RUNTIME.md, Advanced flags)" % tok)
     val = None
     if i + 1 < len(tokens) and not tokens[i + 1].startswith("--"):
         val = tokens[i + 1]

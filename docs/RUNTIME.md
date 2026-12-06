@@ -79,9 +79,12 @@ release notes 0.2.1, "Your own engine settings stay"). The entrypoint injects `E
 idempotent across recreates and a changed value replaces the old one. This is the same mechanism the
 `KV_RESIDENT` and `API_MONITOR` env vars use.
 
-Validation: both lists are allow-listed (`setup.py --help` / `strata-poly --help` catalogues below);
-unknown flags, values with shell metacharacters or glob characters, and flags given without a leading
-`--` are refused with an error, so a typo fails loudly instead of silently changing the run.
+Validation: the allowed flags are **derived at start from the installed tools themselves** —
+`setup.py --help` for `EXTRA_SETUP_FLAGS`, `strata-poly --help` (the engine the config names) for
+`EXTRA_USER_ARGS` — so whatever the current release accepts is accepted without editing the
+entrypoint; a baked-in copy of the catalogues below is only a fallback if `--help` cannot be read.
+Unknown flags, values with shell metacharacters or glob characters, and flags given without a
+leading `--` are refused with an error, so a typo fails loudly instead of silently changing the run.
 
 Rules of thumb:
 
