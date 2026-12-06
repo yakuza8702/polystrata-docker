@@ -1,0 +1,169 @@
+diff --git a/terminal/serve/server.py b/terminal/serve/server.py
+index 1bb168c..a725db1 100644
+--- a/terminal/serve/server.py
++++ b/terminal/serve/server.py
+@@ -4833,6 +4833,10 @@ def budget_tokens(value) -> int | None:
+     return value if value > 0 else None
+ 
+ 
++# #332: how many requests the API monitor keeps — in memory (the deque) and, when a durable file is set, in that file too.
++API_MONITOR_RETENTION = 100
++
++
+ class Service:
+     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "qwen3.8-flash-next",
+                  vision: Vision | None = None, sampling_defaults: dict | None = None,
+@@ -4900,7 +4904,11 @@ class Service:
+         # #332: the API request monitor (/api-monitor) keeps the last 100 requests' prompts and answers in memory,
+         # so it is off unless the config's "api_monitor" (or --api-monitor) turns it on
+         self.api_monitor = False
+-        self.api_requests = collections.deque(maxlen=100)  # bounded I/O in memory; no headers or API keys
++        self.api_requests = collections.deque(maxlen=API_MONITOR_RETENTION)  # bounded I/O in memory; no headers or API keys
++        # #332: when set, every completed request is also appended to this JSONL file, so the history survives a restart.
++        self.api_monitor_file = None
++        self._monitor_io = threading.Lock()     # serialises reads/writes of api_monitor_file across request threads
++        self._monitor_lines = 0                 # lines the durable file is expected to hold; trims it back to the window
+         self.request_trace = threading.local()
+         self.history = collections.deque(maxlen=500)    # the last finished requests, newest last (GET /metrics)
+         # since the server started (the Monitor's totals, issue #35)
+@@ -6391,9 +6399,97 @@ class Service:
+                 return {k: v for k, v in record.items() if not k.startswith("_")}
+             return [{k: v for k, v in r.items()
+                      if k not in ("input", "output", "reasoning", "response") and not k.startswith("_")}
+-                    | {"wallclock_s": r.get("wallclock_s", round(time.perf_counter() - r["_clock"], 3))}
++                    | {"wallclock_s": r.get("wallclock_s", round(time.perf_counter() - r.get("_clock", time.perf_counter()), 3))}
+                     for r in reversed(records)]
+ 
++    # ---- #332 durable monitor: append each completed request to a JSONL file so the history outlives a restart ----
++
++    def enable_api_monitor_file(self, path, create: bool = False) -> bool:
++        """Point the monitor at a JSONL file: load whatever it already holds into the in-memory window (so /api/requests shows the
++        history across a restart), then keep appending every completed request to it. Returns False when the file's folder cannot be
++        written, leaving the monitor memory-only. `create` makes a missing folder first (for an explicit path); the default
++        /data/api-monitor.jsonl is only used when /data is already there, so a non-Docker run is left untouched."""
++        path = os.fspath(path)
++        folder = os.path.dirname(os.path.abspath(path)) or "."
++        try:
++            if create:
++                os.makedirs(folder, exist_ok=True)
++            with open(path, "a", encoding="utf-8"):      # fails when the folder is read-only or the path is a directory
++                pass
++        except OSError:
++            return False
++        self.api_monitor_file = path
++        self._load_monitor_file()
++        return True
++
++    def _load_monitor_file(self):
++        """Fill the in-memory window from the file: the last API_MONITOR_RETENTION well-formed records, oldest first. A truncated or
++        corrupt last line (a crash mid-write) is skipped. The file is then rewritten to exactly that window, so it never grows
++        without bound across restarts."""
++        records = []
++        try:
++            with open(self.api_monitor_file, "r", encoding="utf-8", errors="replace") as f:
++                for line in f:
++                    line = line.strip()
++                    if not line:
++                        continue
++                    try:
++                        rec = json.loads(line)
++                    except ValueError:
++                        continue                          # a half-written line from a crash: skip it
++                    if isinstance(rec, dict) and rec.get("id"):
++                        records.append(rec)
++        except OSError:
++            return
++        records = records[-API_MONITOR_RETENTION:]
++        with self.status_lock:
++            self.api_requests.clear()
++            self.api_requests.extend(records)
++        self._rewrite_monitor_file()
++
++    def _rewrite_monitor_file(self):
++        """Write the in-memory window to the file atomically (temp file + rename): the file always mirrors the last requests."""
++        if not self.api_monitor_file:
++            return
++        with self.status_lock:
++            snapshot = list(self.api_requests)
++        tmp = self.api_monitor_file + ".tmp"
++        try:
++            with self._monitor_io:
++                with open(tmp, "w", encoding="utf-8") as f:
++                    for rec in snapshot:
++                        f.write(json.dumps(self._monitor_record(rec), ensure_ascii=False) + "\n")
++                os.replace(tmp, self.api_monitor_file)
++                self._monitor_lines = len(snapshot)
++        except OSError as e:
++            print(f"[strata] API request monitor: cannot write {self.api_monitor_file} ({e}); keeping the history in memory only",
++                  file=sys.stderr, flush=True)
++            self.api_monitor_file = None                 # stop trying: the monitor goes back to memory only
++
++    @staticmethod
++    def _monitor_record(record):
++        """The persisted form of a request record: the internal _clock (a perf_counter of one process) is dropped."""
++        return {k: v for k, v in record.items() if not k.startswith("_")}
++
++    def append_monitor_record(self, record):
++        """Append one completed request to the durable file (called from the handler's finally). Once the file has grown past twice
++        the retention window it is rewritten from memory, so an append-only file stays bounded between restarts."""
++        if not self.api_monitor_file:
++            return
++        line = json.dumps(self._monitor_record(record), ensure_ascii=False) + "\n"
++        try:
++            with self._monitor_io:
++                with open(self.api_monitor_file, "a", encoding="utf-8") as f:
++                    f.write(line)
++                self._monitor_lines += 1
++                over = self._monitor_lines > 2 * API_MONITOR_RETENTION
++            if over:
++                self._rewrite_monitor_file()
++        except OSError as e:
++            print(f"[strata] API request monitor: cannot append to {self.api_monitor_file} ({e}); keeping the history in memory only",
++                  file=sys.stderr, flush=True)
++            self.api_monitor_file = None
++
+     def metrics(self, all_requests=False) -> dict:
+         """GET /metrics: what the Monitor tab shows - the engine's facts, what it is doing, the last requests, and
+         the hardware (with a minute of history per series)."""
+@@ -9276,7 +9372,8 @@ def make_handler(svc: Service):
+                     records = svc.request_records(request_id)
+                     self._json(404 if records is None else 200,
+                                {"error": {"message": "request no longer retained"}} if records is None else
+-                               records if request_id else {"requests": records, "retention": 100, "persistent": False,
++                               records if request_id else {"requests": records, "retention": API_MONITOR_RETENTION,
++                                                          "persistent": bool(svc.api_monitor_file),
+                                                           "loaded": svc.loaded(), "auto_load": hasattr(svc.engine, "restart")})
+                 return
+             if path == "/api/expert-heat":                   # #5723: the web page's Experts view (serve/expert_heat.py)
+@@ -9636,6 +9733,8 @@ def make_handler(svc: Service):
+                         record["finished_at"] = time.time()
+                         record["state"] = "error" if record.get("error") else record.get("outcome", "completed")
+                     svc.request_trace.record = None
++                    if svc.api_monitor_file:               # #332 durable: keep this request across a restart
++                        svc.append_monitor_record(record)
+ 
+         def _images(self, req):
+             """POST /v1/images/generations (serve/images.py): one sd-cli job in the GPU's turn."""
+@@ -11474,6 +11573,22 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
+         print("[strata] API request monitor on (/api-monitor): the last 100 requests' prompts and answers are kept in "
+               "memory" + ("" if svc.api_key else "; anyone who can reach this server can read them (no API key)"),
+               flush=True)
++        # #332 durable monitor: also append each request to a file so the history survives a restart. The path is the config's
++        # api_monitor_file or $API_MONITOR_FILE; unset or empty it defaults to /data/api-monitor.jsonl (the volume), used only when
++        # /data is already there, so a non-Docker run stays memory-only. "off"/"none" disables it.
++        configured = cfg.get("api_monitor_file")
++        if configured is None:
++            configured = os.environ.get("API_MONITOR_FILE")
++        configured = "" if configured is None else str(configured).strip()
++        target = configured or "/data/api-monitor.jsonl"
++        explicit = bool(configured)
++        if target.lower() not in ("off", "none", "false", "0"):
++            if svc.enable_api_monitor_file(target, create=explicit):
++                print(f"[strata] API request monitor: each request is also appended to {target}, so the history survives a restart",
++                      flush=True)
++            elif explicit:
++                print(f"[strata] API request monitor: cannot write {target}; keeping the history in memory only",
++                      file=sys.stderr, flush=True)
+     if svc.cors_origins:
+         print(f"[strata] CORS on /v1/* for {', '.join(svc.cors_origins)}"
+               + ("" if svc.api_key or "*" not in svc.cors_origins else

@@ -129,6 +129,21 @@ jobs:
           rm -rf polystrata/.git
           test -f polystrata/setup.sh && test -f polystrata/terminal/setup.py && test -f polystrata/terminal/requirements.txt
 
+      - name: Apply this repository's patches to the upstream sources
+        if: steps.plan.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          # polystrata/ is a fresh clone of the upstream at the release tag (the step above). This repository's
+          # deltas to that upstream code — the ones that cannot go through docker-entrypoint.sh or the config —
+          # live in patches/ as git-format patches and are applied here, so they are baked into the image.
+          # git apply works without a .git (it was just removed). A patch that no longer matches the upstream
+          # fails the build: regenerate it against the new tag, see patches/README.md.
+          for p in patches/*.patch; do
+            [ -e "$p" ] || continue
+            echo "applying $p to polystrata/"
+            ( cd polystrata && git apply --verbose "../$p" )
+          done
+
       - name: Set up Docker Buildx
         if: steps.plan.outputs.skip != 'true'
         uses: docker/setup-buildx-action@v3

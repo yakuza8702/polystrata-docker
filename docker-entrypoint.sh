@@ -19,6 +19,10 @@
 #                rewritten from scratch on every container recreate, so the entrypoint writes it
 #                back the same way it does KV_RESIDENT; empty = leave setup's choice (off)
 #                                                                                    (default: empty)
+#   API_MONITOR_FILE  where the monitor ALSO appends each request (JSON Lines) so the history survives a
+#                restart; the server reads this itself, the entrypoint does not. Unset or empty with API_MONITOR
+#                on = /data/api-monitor.jsonl (the volume), used only when /data exists, so a host run without
+#                /data stays in memory. "off" = memory only.                (default: unset)
 #   PORT       server port                                             (default 8080)
 #   HOST       listen address                                          (default 0.0.0.0)
 #   API_KEY    key clients must present                                (default: empty)
