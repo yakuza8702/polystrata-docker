@@ -233,9 +233,12 @@ def allow_for(cfg):
     if exe not in _allow:
         derived = set()
         try:
-            out = subprocess.run([exe, "--help"], capture_output=True, text=True,
-                                 timeout=60).stdout
-            derived = set(re.findall(r"--[A-Za-z][A-Za-z0-9-]*", out))
+            # strata-poly prints its usage to stderr and exits non-zero for
+            # --help (even with --model), so both streams must be searched.
+            proc = subprocess.run([exe, "--help"], capture_output=True, text=True,
+                                  timeout=60)
+            derived = set(re.findall(r"--[A-Za-z][A-Za-z0-9-]*",
+                                     (proc.stdout or "") + (proc.stderr or "")))
         except Exception:
             pass
         _allow[exe] = derived
