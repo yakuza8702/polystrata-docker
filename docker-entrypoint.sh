@@ -31,6 +31,11 @@
 #   HOST       listen address                                          (default 0.0.0.0)
 #   API_KEY    key clients must present                                (default: empty)
 #   DATA_DIR   where the prepared pack lives (keep it on a volume)     (default /data/models)
+#   LOG_DIR    a folder inside the container where EVERY model's engine log is written: setup.py
+#              stores the log path in each strata-*.json ("log") and the entrypoint points them
+#              all here, so one bind mount collects every log and adding a model needs no new
+#              mount.  Empty = the old behaviour: each log stays next to its config inside the
+#              container filesystem (lost on recreate).               (default: empty)
 #   EXTRA_SETUP_FLAGS  space-separated setup.py flags, appended to the first-start setup call.
 #                      The allowed flags are derived from the installed setup.py --help at start,
 #                      so whatever the current release accepts is accepted; later flags override
@@ -63,6 +68,7 @@ API_KEY=${API_KEY:-}
 KV_RESIDENT=${KV_RESIDENT:-}
 API_MONITOR=${API_MONITOR:-}
 DATA_DIR=${DATA_DIR:-/data/models}
+LOG_DIR=${LOG_DIR:-}
 EXTRA_SETUP_FLAGS=${EXTRA_SETUP_FLAGS:-}
 EXTRA_USER_ARGS=${EXTRA_USER_ARGS:-}
 MODEL_DEFAULT=${MODEL_DEFAULT:-}
@@ -158,6 +164,10 @@ fi
 # recreate, so every detected model gets its setup run unless an existing config
 # already references it — the /data pack makes a re-run cheap (no downloads, no
 # compile), but a running container with one config must not skip a second model.
+# The first model's run prints the whole init (banner, PC check, packages, engine);
+# later models print only their own section, so the instructions do not repeat
+# once per model folder.
+INIT_SHOWN=0
 for tier in $TIERS; do
   FIRST_SHARD=$(find "$tier" -maxdepth 1 -name "*-00001-of-*.gguf" 2>/dev/null | sort | head -1 || true)
   if [ -z "$FIRST_SHARD" ]; then
@@ -181,8 +191,58 @@ for tier in $TIERS; do
     set -- "$@" $EXTRA_SETUP_FLAGS
     set +f
   fi
-  ( cd "$ROOT" && ./setup.sh "$@" )
+  if [ "$INIT_SHOWN" = "0" ]; then
+    ( cd "$ROOT" && ./setup.sh "$@" )
+  else
+    # Keep the exit code: on failure the whole output is shown and the entrypoint stops.
+    set +e
+    setup_out=$( cd "$ROOT" && ./setup.sh "$@" 2>&1 )
+    setup_rc=$?
+    set -e
+    if [ "$setup_rc" -ne 0 ]; then
+      printf '%s\n' "$setup_out"
+      exit "$setup_rc"
+    fi
+    # Drop the shared preamble — everything before this model's own first step
+    # (the banner and the steps every model repeats: PC check, packages, engine).
+    # If no step marker is found (an upstream release renamed them), print all of it.
+    printf '%s\n' "$setup_out" | awk '
+      /^=== Step [5-9]:/ { show = 1 }
+      show { print; next }
+      { if (buf != "") buf = buf "\n" $0; else buf = $0 }
+      END { if (!show && buf != "") print buf }
+    '
+  fi
+  INIT_SHOWN=1
 done
+
+# LOG_DIR: point every config's engine log at one folder inside the container, so a
+# single bind mount collects the logs of every model — including a model added later,
+# whose setup regenerates its config with the old log path and this rewrite moves it
+# again.  Idempotent: an unchanged config is left untouched and nothing is printed.
+if [ -n "$LOG_DIR" ]; then
+  mkdir -p "$LOG_DIR"
+  LOG_DIR="$LOG_DIR" .venv/bin/python - <<'PYEOF'
+import glob, json, os
+
+log_dir = os.path.abspath(os.environ["LOG_DIR"])
+changed = 0
+for path in sorted(glob.glob("strata-*.json")):
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    old = str(cfg.get("log") or "")
+    name = os.path.basename(old) if old else os.path.splitext(os.path.basename(path))[0] + ".log"
+    new = os.path.join(log_dir, name)
+    if old != new:
+        cfg["log"] = new
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=1)
+        changed += 1
+        print("polystrata: %s log -> %s" % (path, new))
+if changed:
+    print("polystrata: %d config(s) write their log to %s" % (changed, log_dir))
+PYEOF
+fi
 
 # Apply KV_RESIDENT / EXTRA_USER_ARGS / API_MONITOR to EVERY config, not just the
 # served one: the server may load any installed model on a /model switch, and the

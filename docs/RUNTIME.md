@@ -278,6 +278,30 @@ still works). `MODEL_DEFAULT` picks which config is served when several are moun
 its config file name, stem, `model_name` or `display_name`, exactly (case aside); empty
 means the newest config, as before.
 
+The first model's setup prints the whole init (banner, PC check, packages, engine); later
+models print only their own section, so the instructions do not repeat once per model
+folder.
+
+## One folder for every log (`LOG_DIR`)
+
+The engine writes each model's log to the path stored in that model's `strata-*.json`
+(`"log"`) — by default `strata-<model>.log` next to the config, inside the container
+filesystem, gone on recreate. Set `LOG_DIR=/logs`: the entrypoint creates the folder and
+rewrites every config's `"log"` into it (re-applied after each recreate, when setup.py
+regenerates the configs), so one bind mount holds every model's log — including one added
+later:
+
+```yaml
+environment:
+  LOG_DIR: /logs
+volumes:
+  - ./polystrata-logs:/logs        # host path overridable via POLYSTRATA_LOGS
+```
+
+This repository's `compose.yaml` does exactly this. It needs this repository's
+`docker-entrypoint.sh` (compose bind-mounts it); an older image's baked-in entrypoint
+ignores `LOG_DIR` and keeps the logs inside the container.
+
 ## Where these are already set
 
 - `compose.yaml`: `ulimits.memlock`, `shm_size: 2gb`, `stop_grace_period: 2m` — use compose and you

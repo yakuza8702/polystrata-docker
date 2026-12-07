@@ -124,6 +124,7 @@ model — a Q6+Q8 or Q8+Q8 Qwen4 pack is 52–62 GB and streams from SSD/RAM on 
 | `EXTRA_USER_ARGS` | *(empty)* | space-separated engine (`strata-poly`) flags written into the run config's `user_args` after setup — e.g. `--conversation-cache-mib 0 --stage-read-mib 512 --vram-pool`. `user_args` is carried over by setup.py across recreates, so these survive and are deduped on every start. Allowed flags derived from the installed `strata-poly --help` at start (catalogue: docs/RUNTIME.md) |
 | `MODEL_DEFAULT` | *(empty)* | which detected model to serve when several are mounted: its config file name, config stem, `model_name` or `display_name`, exactly (case aside) — the same names a request's `"model"` may use. Empty = the newest config (the old behaviour) |
 | `LAZY_LOAD` | `on` | `on` = write `lazy_load` + `switch_on_request` into the served config: the server starts idle, and the first request — naming whichever installed model it likes — loads it. `off` = the default model loads at start (the old behaviour) |
+| `LOG_DIR` | *(empty)* | a folder inside the container where **every** model's engine log (`strata-*.log`) is written: the entrypoint points each `strata-*.json`'s `"log"` there, so one bind mount collects all logs and adding a model needs no new mount. The compose file sets `/logs` and mounts `./polystrata-logs` (host path overridable via `POLYSTRATA_LOGS`); empty = the old behaviour, logs stay inside the container filesystem |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | listen address |
 | `API_KEY` | *(empty)* | key clients must present |
 
@@ -159,6 +160,19 @@ GGUF shards, and every model is detected, set up and served alongside the others
 - `LAZY_LOAD=on` (default): the server starts with nothing loaded; the first request —
   or `POST /v1/load {"model":"..."}` — loads the named model. `MODEL_DEFAULT` picks
   which config is served when several are mounted (empty = the newest, as before).
+- The first model's setup prints the whole init (banner, PC check, packages, engine);
+  later models print only their own section, so the instructions do not repeat once per
+  model folder.
+
+### One folder for every log
+
+Each model's engine log is `strata-<model>.log`, written next to its config inside the
+container — and lost on recreate. Set `LOG_DIR` to a folder (the compose file mounts it at
+`/logs`, host folder `./polystrata-logs`, host path overridable via `POLYSTRATA_LOGS`):
+the entrypoint points every model's config at it, so **one bind mount holds every log** —
+including a model added later, whose setup regenerates its config and the entrypoint moves
+it again. `tail -F polystrata-logs/strata-*.log` then watches all models at once. The
+setup/init output itself stays in `docker logs polystrata`.
 
 ### Advanced flags
 

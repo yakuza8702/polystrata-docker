@@ -28,6 +28,7 @@ services:
       # API_MONITOR_FILE: ${API_MONITOR_FILE:-}  # append them somewhere else; unset/empty = /data/api-monitor.jsonl, "off" = memory only
       EXTRA_SETUP_FLAGS: ${EXTRA_SETUP_FLAGS:-}   # space-separated setup.py flags on first start (e.g. --vram-reserve-mib 1536); docs/RUNTIME.md
       EXTRA_USER_ARGS: ${EXTRA_USER_ARGS:-}      # space-separated engine flags -> config user_args, survive recreate (e.g. --conversation-cache-mib 0); docs/RUNTIME.md
+      LOG_DIR: /logs                     # every model's engine log is written to this one folder inside the container (bind-mount it below)
       HOST: 0.0.0.0
       PORT: 8080
       API_KEY: ${API_KEY:?set API_KEY in .env (openssl rand -hex 24)}
@@ -37,6 +38,9 @@ services:
                                          # With MTP=off the pack rebuilds from the GGUF on every container
                                          # recreate — minutes, offline — and nothing is kept on the host.
       - ${GGUF_DIR:?set GGUF_DIR in .env (a model folder with BOTH GGUF shards, or a root of model folders)}:/models:ro
+      - ${POLYSTRATA_LOGS:-./polystrata-logs}:/logs   # ONE folder holding every model's log (strata-*.log):
+                                         # bind-mount it once; adding a model needs no new mount (needs this
+                                         # repo's entrypoint, mounted below, to redirect the logs there)
       # Use this repo's entrypoint (has the KV_RESIDENT and API_MONITOR support) with an already-built
       # image: run `docker compose up -d` from this directory. Remove after the image is rebuilt with it.
       # WITHOUT this mount the image's own baked-in entrypoint runs, and both knobs are silently ignored.
