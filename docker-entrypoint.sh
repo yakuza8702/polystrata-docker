@@ -89,7 +89,7 @@ SETUP_FLAG_ALLOWLIST="--family --model --context --rope-scaling --rope-scale --k
 --calibrate --draft-vocab --low-ram --resident-budget-gib --vram-reserve-mib --mtp --no-draft \
 --drafter --parallel --warm-start --replicas --replica-profile --kv-streaming --basinkv \
 --basinkv-resident --basinkv-cap --basinkv-index --basinkv-kv-quant --basinkv-alpha --basinkv-beta \
---inkling-small-card --backend"
+--inkling-small-card --backend --attn-requant --loop-bf16 --remote-expert-opt --tail-skip"
 
 # Find the models. Two mount layouts are supported:
 #   * a single tier folder mounted directly: GGUF_DIR holds the -00001/-00002 shards;
@@ -128,7 +128,7 @@ cd "$ROOT/terminal"
 # is only a fallback.
 EXTRA_SETUP_EXTRA=""
 if [ -n "$EXTRA_SETUP_FLAGS" ]; then
-  derived=$(.venv/bin/python setup.py --help 2>/dev/null | grep -oE -- '--[A-Za-z][A-Za-z0-9-]*' | sort -u | tr '\n' ' ')
+  derived=$(.venv/bin/python setup.py --help 2>&1 | grep -oE -- '--[A-Za-z][A-Za-z0-9-]*' | sort -u | tr '\n' ' ')
   if [ -z "$derived" ]; then
     echo "polystrata: warning: setup.py --help unreadable — falling back to the baked-in flag list" >&2
     derived="$SETUP_FLAG_ALLOWLIST"
@@ -281,7 +281,19 @@ FALLBACK = set("""--max-context --threads --vram-reserve-mib --vram-pool --layer
 --top-k --top-p --min-p --seed --images --image-pad --dump-layers --top-probs --follow --tail-skip
 --defer-rank --route-top --skip-weight --cache-bias --attn-requant --loop-bf16 --no-loop-bf16
 --loopcd-hidden --loop-adapter --loop-passes --loop-depth --loopcd-ref --prompt-int8
---no-prompt-int8""".split())
+--no-prompt-int8 --ple-direct --ple-gguf --ple-mmap --kv --kv-sparse --mtp-window --model --serve
+--shard --tokens --max-new --vram-physical --vram-pool-physical --basinkv-qsa --basinkv-hot-quant
+--basinkv-paged --basinkv-pool-mib --batch-mtp-cap --batch-mtp-max-seqs --batch-mtp-min-hit
+--conversation-cache-dir --conversation-cache-disk-dir --conversation-cache-disk-mib
+--conversation-cache-disk-min-tokens --conversation-cache-disk-queue-mib
+--conversation-cache-prefault-mib --cache-bias-from-rank --checkpoint-dtype --consensus-bias
+--dense-requant --draft-cache-boost --draft-head-q4 --draft-screen --draft-vocab-file --dmtp
+--dmtp-conf-cut --dmtp-full-window --dmtp-weights --draw-temp --gpu-route-top --gpu-skip-min
+--gpu-skip-weight --hc-fp8 --leviathan --metal-memory --metal-optimize --no-metal-optimize
+--no-pool-uncached --no-tail-renorm --no-stochastic-mtp --stochastic-mtp --park-checkpoints
+--partial-window --pool-uncached --prefill-cache-bias --prefill-cache-bias-max --prefill-prefetch
+--prefill-skip-weight --shared-prefix-dir --shared-prefix-mib --snap-dtype --swap-adaptive
+--tail-renorm --trace-events""".split())
 SAFE = re.compile(r"^[A-Za-z0-9_.:=/@,+-]+$")   # inert value characters only (no glob/metacharacters)
 
 # The engine binary named by each config ("exe"), so the derived list matches
