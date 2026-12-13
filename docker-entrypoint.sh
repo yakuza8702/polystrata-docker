@@ -27,6 +27,19 @@
 #                restart; the server reads this itself, the entrypoint does not. Unset or empty with API_MONITOR
 #                on = /data/api-monitor.jsonl (the volume), used only when /data exists, so a host run without
 #                /data stays in memory. "off" = memory only.                (default: unset)
+#   REASONING_LOOP_RECOVERY  stop | recover | wrap | off — what to do when a reply's reasoning
+#                repeats whole passages (server opt-in, off by default): stop ends the reply,
+#                recover (or true/on/yes) restarts it once with looser sampling, wrap closes the
+#                thinking and answers, off writes false. Written into every config like
+#                API_MONITOR; empty = leave the config's choice. "wrap" needs upstream poly.14+.
+#                                                                                    (default: empty)
+#   REPEAT_STOP_TOKENS  whole number >= 0 — end a reply when one token repeats this many times
+#                in a row (server default 256; 0 = off). Written into every config; empty =
+#                leave the config's choice.                                       (default: empty)
+#   REASONING_BUDGET_TOKENS  whole number >= 0 — cap every request's thinking at this many
+#                tokens, then wrap up and answer (0 = no cap). Written into every config;
+#                empty = leave the config's choice. A request's own budget still wins.
+#                                                                                    (default: empty)
 #   PORT       server port                                             (default 8080)
 #   HOST       listen address                                          (default 0.0.0.0)
 #   API_KEY    key clients must present                                (default: empty)
@@ -67,6 +80,9 @@ HOST=${HOST:-0.0.0.0}
 API_KEY=${API_KEY:-}
 KV_RESIDENT=${KV_RESIDENT:-}
 API_MONITOR=${API_MONITOR:-}
+REASONING_LOOP_RECOVERY=${REASONING_LOOP_RECOVERY:-}
+REPEAT_STOP_TOKENS=${REPEAT_STOP_TOKENS:-}
+REASONING_BUDGET_TOKENS=${REASONING_BUDGET_TOKENS:-}
 DATA_DIR=${DATA_DIR:-/data/models}
 LOG_DIR=${LOG_DIR:-}
 EXTRA_SETUP_FLAGS=${EXTRA_SETUP_FLAGS:-}
@@ -244,15 +260,19 @@ if changed:
 PYEOF
 fi
 
-# Apply KV_RESIDENT / EXTRA_USER_ARGS / API_MONITOR to EVERY config, not just the
+# Apply KV_RESIDENT / EXTRA_USER_ARGS / API_MONITOR / the loop-guard envs to EVERY config, not just the
 # served one: the server may load any installed model on a /model switch, and the
 # new model's own config then supplies its engine args.  setup.py regenerates
 # "args" on every recreate but carries "user_args" over
 # (strata_control/user_args.py), and each occurrence is removed before the new
 # one is appended, so a changed value is idempotent on recreate.
-if [ -n "$KV_RESIDENT" ] || [ -n "$EXTRA_USER_ARGS" ] || [ -n "$API_MONITOR" ]; then
+if [ -n "$KV_RESIDENT" ] || [ -n "$EXTRA_USER_ARGS" ] || [ -n "$API_MONITOR" ] || \
+   [ -n "$REASONING_LOOP_RECOVERY" ] || [ -n "$REPEAT_STOP_TOKENS" ] || [ -n "$REASONING_BUDGET_TOKENS" ]; then
   KV_RESIDENT="$KV_RESIDENT" EXTRA_USER_ARGS="$EXTRA_USER_ARGS" \
-  API_MONITOR="$API_MONITOR" .venv/bin/python - <<'PYEOF'
+  API_MONITOR="$API_MONITOR" \
+  REASONING_LOOP_RECOVERY="$REASONING_LOOP_RECOVERY" \
+  REPEAT_STOP_TOKENS="$REPEAT_STOP_TOKENS" \
+  REASONING_BUDGET_TOKENS="$REASONING_BUDGET_TOKENS" .venv/bin/python - <<'PYEOF'
 import glob, json, os, re, subprocess, sys
 
 paths = sorted(glob.glob("strata-*.json"))
@@ -264,6 +284,26 @@ if monitor and monitor not in ("on", "true", "1", "yes", "off", "false", "0", "n
              % os.environ["API_MONITOR"])
 monitor = {"on": True, "true": True, "1": True, "yes": True}.get(monitor) \
     if monitor else None
+
+# Loop guards: written into every config below, like api_monitor. Empty = leave the
+# config's choice (setup/server default); "off" writes false so a value an earlier
+# start wrote can be undone from .env alone.
+loop_raw = os.environ.get("REASONING_LOOP_RECOVERY", "").strip().lower()
+if loop_raw not in ("", "stop", "recover", "wrap", "off", "true", "on", "yes"):
+    sys.exit("polystrata: REASONING_LOOP_RECOVERY must be stop, recover, wrap or off, not '%s'"
+             % os.environ["REASONING_LOOP_RECOVERY"])
+loop_rec = {"": None, "off": False, "true": "recover", "on": "recover", "yes": "recover"}.get(loop_raw, loop_raw)
+
+def _int_env(name):
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    if not raw.isdigit():
+        sys.exit("polystrata: %s must be a whole number >= 0, not '%s'" % (name, os.environ[name]))
+    return int(raw)
+
+repeat_stop = _int_env("REPEAT_STOP_TOKENS")
+reasoning_budget = _int_env("REASONING_BUDGET_TOKENS")
 
 # Fallback list of strata-poly engine flags, used only when the engine's --help
 # cannot be read; normally the allowed flags are derived from the installed
@@ -366,8 +406,23 @@ for path in paths:
         # A real JSON boolean: server.py tests `cfg.get("api_monitor") is True`,
         # so the string "true" is not enough.
         cfg["api_monitor"] = monitor
+    if loop_rec is not None:   # "off" is a choice too: write false, as with api_monitor
+        cfg["reasoning_loop_recovery"] = loop_rec
+    if repeat_stop is not None:
+        cfg["repeat_stop_tokens"] = repeat_stop
+    if reasoning_budget is not None:
+        cfg["reasoning_budget_tokens"] = reasoning_budget
     with open(path, "w") as f:
         json.dump(cfg, f, indent=1)
+    guards = []
+    if loop_rec is not None:
+        guards.append("reasoning_loop_recovery=%r" % (loop_rec,))
+    if repeat_stop is not None:
+        guards.append("repeat_stop_tokens=%d" % repeat_stop)
+    if reasoning_budget is not None:
+        guards.append("reasoning_budget_tokens=%d" % reasoning_budget)
+    if guards:
+        print("polystrata: %s loop guards: %s" % (path, " ".join(guards)))
     print("polystrata: %s user_args now: %s" % (path, " ".join(ua)))
 PYEOF
 fi

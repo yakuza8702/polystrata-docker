@@ -79,6 +79,14 @@ release notes 0.2.1, "Your own engine settings stay"). The entrypoint injects `E
 idempotent across recreates and a changed value replaces the old one. This is the same mechanism the
 `KV_RESIDENT` and `API_MONITOR` env vars use.
 
+The server's loop-protection run-config keys are env vars too, written into **every** config on every
+start the same way: `REASONING_LOOP_RECOVERY=stop|recover|wrap|off` (end a reply whose reasoning repeats
+whole passages / restart it once with looser sampling / close the thinking and answer — `wrap` needs
+upstream poly.14+ / explicitly false), `REPEAT_STOP_TOKENS=N` (end a reply when one token repeats N times
+in a row; server default 256, 0 = off) and `REASONING_BUDGET_TOKENS=N` (cap every request's thinking at N
+tokens, then wrap up and answer; 0 = no cap, a request's own budget still wins). Empty/unset leaves the
+config's choice untouched, so an image with none of them set runs exactly as before.
+
 Validation: the allowed flags are **derived at start from the installed tools themselves** —
 `setup.py --help` for `EXTRA_SETUP_FLAGS`, `strata-poly --help` (the engine the config names) for
 `EXTRA_USER_ARGS` — so whatever the current release accepts is accepted without editing the
@@ -270,7 +278,8 @@ writes `"lazy_load": true` and `"switch_on_request": true` into the served confi
 server then starts with nothing in memory; the first generation request — naming whichever
 installed model it likes in `"model"` — loads that model, and `GET /v1/models` lists all
 of them. Only one model is ever in memory: switching restarts the engine (~8–16 s with
-files in page cache). `KV_RESIDENT`/`API_MONITOR`/`EXTRA_USER_ARGS` are applied to **every**
+files in page cache). `KV_RESIDENT`/`API_MONITOR`/`EXTRA_USER_ARGS` and the loop-guard envs
+(`REASONING_LOOP_RECOVERY`/`REPEAT_STOP_TOKENS`/`REASONING_BUDGET_TOKENS`) are applied to **every**
 config, because a switch runs the newly loaded model's own config.
 
 `LAZY_LOAD=off` restores the old behaviour (the default model loads at start; switching
