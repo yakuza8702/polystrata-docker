@@ -131,6 +131,8 @@ jobs:
 
       - name: Apply this repository's patches to the upstream sources
         if: steps.plan.outputs.skip != 'true'
+        env:
+          REF: ${{ steps.plan.outputs.ref }}
         run: |
           set -euo pipefail
           # polystrata/ is a fresh clone of the upstream at the release tag (the step above). This repository's
@@ -146,7 +148,8 @@ jobs:
           for p in patches/*.patch; do
             [ -e "$p" ] || continue
             echo "applying $p to polystrata/"
-            git apply --verbose --directory=polystrata "$p"
+            git apply --verbose --directory=polystrata "$p" \
+              || { echo "::error::$p no longer applies to upstream $REF — it was written against an older tag. Regenerate it against $REF per patches/README.md (clone the tag, re-apply the change, git diff), then re-run this workflow."; exit 1; }
             git apply --directory=polystrata --reverse --check "$p" \
               || { echo "::error::$p did not take effect in polystrata/"; exit 1; }
           done
