@@ -25,6 +25,10 @@ services:
       MODEL_DEFAULT: ${MODEL_DEFAULT:-}    # which detected model to serve by default (config name / stem / model_name / display_name); empty = newest
       LAZY_LOAD: ${LAZY_LOAD:-on}          # on = start idle, first request (naming any installed model) loads it; off = load the default model at start
       API_MONITOR: ${API_MONITOR:-}        # on = keep the last 100 requests (in memory AND appended to /data/api-monitor.jsonl, so they survive a restart) for /api-monitor
+      ANSWER_ROOM: ${ANSWER_ROOM:-}        # true (default) = wrap thinking at 3/4 of the token budget so the answer has room; false = off (thinking runs to the budget/context end)
+      REASONING_LOOP_RECOVERY: ${REASONING_LOOP_RECOVERY:-}   # stop|recover|wrap|off — end a reply whose reasoning repeats whole passages
+      REPEAT_STOP_TOKENS: ${REPEAT_STOP_TOKENS:-}             # end a reply when one token repeats N times in a row (0 = off)
+      REASONING_BUDGET_TOKENS: ${REASONING_BUDGET_TOKENS:-}   # cap every request's thinking at N tokens, then answer (0 = no cap)
       # API_MONITOR_FILE: ${API_MONITOR_FILE:-}  # append them somewhere else; unset/empty = /data/api-monitor.jsonl, "off" = memory only
       EXTRA_SETUP_FLAGS: ${EXTRA_SETUP_FLAGS:-}   # space-separated setup.py flags on first start (e.g. --vram-reserve-mib 1536); docs/RUNTIME.md
       EXTRA_USER_ARGS: ${EXTRA_USER_ARGS:-}      # space-separated engine flags -> config user_args, survive recreate (e.g. --conversation-cache-mib 0); docs/RUNTIME.md

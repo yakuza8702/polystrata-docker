@@ -40,6 +40,14 @@
 #                tokens, then wrap up and answer (0 = no cap). Written into every config;
 #                empty = leave the config's choice. A request's own budget still wins.
 #                                                                                    (default: empty)
+#   ANSWER_ROOM  true | false (also on/off) — the server's answer room, on by default: a
+#                thinking reply with no budget of its own is wrapped up once thinking reaches
+#                3/4 of its token budget (max_tokens when given, else the context), so the
+#                answer has room. false writes "answer_room": false into every config —
+#                thinking then runs until the budget/context ends it (long-horizon tasks, or
+#                when your harness has its own loop guard). Written into every config like
+#                API_MONITOR; empty = leave the config's choice (the server default is on).
+#                                                                                    (default: empty = on)
 #   PORT       server port                                             (default 8080)
 #   HOST       listen address                                          (default 0.0.0.0)
 #   API_KEY    key clients must present                                (default: empty)
@@ -83,6 +91,7 @@ API_MONITOR=${API_MONITOR:-}
 REASONING_LOOP_RECOVERY=${REASONING_LOOP_RECOVERY:-}
 REPEAT_STOP_TOKENS=${REPEAT_STOP_TOKENS:-}
 REASONING_BUDGET_TOKENS=${REASONING_BUDGET_TOKENS:-}
+ANSWER_ROOM=${ANSWER_ROOM:-}
 DATA_DIR=${DATA_DIR:-/data/models}
 LOG_DIR=${LOG_DIR:-}
 EXTRA_SETUP_FLAGS=${EXTRA_SETUP_FLAGS:-}
@@ -260,19 +269,21 @@ if changed:
 PYEOF
 fi
 
-# Apply KV_RESIDENT / EXTRA_USER_ARGS / API_MONITOR / the loop-guard envs to EVERY config, not just the
+# Apply KV_RESIDENT / EXTRA_USER_ARGS / API_MONITOR / the loop-guard envs / ANSWER_ROOM to EVERY config, not just the
 # served one: the server may load any installed model on a /model switch, and the
 # new model's own config then supplies its engine args.  setup.py regenerates
 # "args" on every recreate but carries "user_args" over
 # (strata_control/user_args.py), and each occurrence is removed before the new
 # one is appended, so a changed value is idempotent on recreate.
 if [ -n "$KV_RESIDENT" ] || [ -n "$EXTRA_USER_ARGS" ] || [ -n "$API_MONITOR" ] || \
-   [ -n "$REASONING_LOOP_RECOVERY" ] || [ -n "$REPEAT_STOP_TOKENS" ] || [ -n "$REASONING_BUDGET_TOKENS" ]; then
+   [ -n "$REASONING_LOOP_RECOVERY" ] || [ -n "$REPEAT_STOP_TOKENS" ] || [ -n "$REASONING_BUDGET_TOKENS" ] || \
+   [ -n "$ANSWER_ROOM" ]; then
   KV_RESIDENT="$KV_RESIDENT" EXTRA_USER_ARGS="$EXTRA_USER_ARGS" \
   API_MONITOR="$API_MONITOR" \
   REASONING_LOOP_RECOVERY="$REASONING_LOOP_RECOVERY" \
   REPEAT_STOP_TOKENS="$REPEAT_STOP_TOKENS" \
-  REASONING_BUDGET_TOKENS="$REASONING_BUDGET_TOKENS" .venv/bin/python - <<'PYEOF'
+  REASONING_BUDGET_TOKENS="$REASONING_BUDGET_TOKENS" \
+  ANSWER_ROOM="$ANSWER_ROOM" .venv/bin/python - <<'PYEOF'
 import glob, json, os, re, subprocess, sys
 
 paths = sorted(glob.glob("strata-*.json"))
@@ -304,6 +315,16 @@ def _int_env(name):
 
 repeat_stop = _int_env("REPEAT_STOP_TOKENS")
 reasoning_budget = _int_env("REASONING_BUDGET_TOKENS")
+
+# Answer room: written into every config below, like api_monitor. Empty = leave the
+# config's choice (the server treats an absent key as on: cfg.get(...) is not False);
+# false writes JSON false so a value an earlier start wrote can be undone from .env alone.
+answer_raw = os.environ.get("ANSWER_ROOM", "").strip().lower()
+if answer_raw not in ("", "true", "false", "on", "off", "yes", "no", "1", "0"):
+    sys.exit("polystrata: ANSWER_ROOM must be true or false, not '%s'"
+             % os.environ["ANSWER_ROOM"])
+answer_room = {"": None, "true": True, "on": True, "yes": True, "1": True,
+               "false": False, "off": False, "no": False, "0": False}[answer_raw]
 
 # Fallback list of strata-poly engine flags, used only when the engine's --help
 # cannot be read; normally the allowed flags are derived from the installed
@@ -412,6 +433,9 @@ for path in paths:
         cfg["repeat_stop_tokens"] = repeat_stop
     if reasoning_budget is not None:
         cfg["reasoning_budget_tokens"] = reasoning_budget
+    if answer_room is not None:   # "false" is a choice too: write false, as with api_monitor
+        # A real JSON boolean: the server tests `cfg.get("answer_room") is not False`.
+        cfg["answer_room"] = answer_room
     with open(path, "w") as f:
         json.dump(cfg, f, indent=1)
     guards = []
@@ -423,6 +447,8 @@ for path in paths:
         guards.append("reasoning_budget_tokens=%d" % reasoning_budget)
     if guards:
         print("polystrata: %s loop guards: %s" % (path, " ".join(guards)))
+    if answer_room is not None:
+        print("polystrata: %s answer_room: %s" % (path, "on" if answer_room else "off"))
     print("polystrata: %s user_args now: %s" % (path, " ".join(ua)))
 PYEOF
 fi

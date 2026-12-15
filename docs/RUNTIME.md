@@ -87,6 +87,13 @@ in a row; server default 256, 0 = off) and `REASONING_BUDGET_TOKENS=N` (cap ever
 tokens, then wrap up and answer; 0 = no cap, a request's own budget still wins). Empty/unset leaves the
 config's choice untouched, so an image with none of them set runs exactly as before.
 
+`ANSWER_ROOM=true|false` is written into every config the same way (`"answer_room": true|false`):
+on by default (an absent key reads as on), a thinking reply with no budget of its own is wrapped up
+once thinking reaches 3/4 of its token budget — `max_tokens` when the request gives one, else the
+context — so the answer has room. `ANSWER_ROOM=false` turns that off: thinking runs until the
+budget/context ends it, for long-horizon tasks or when your harness has its own loop guard. Empty/unset
+leaves the config's choice untouched, so a hand-edited `"answer_room": false` also keeps working.
+
 Validation: the allowed flags are **derived at start from the installed tools themselves** —
 `setup.py --help` for `EXTRA_SETUP_FLAGS`, `strata-poly --help` (the engine the config names) for
 `EXTRA_USER_ARGS` — so whatever the current release accepts is accepted without editing the
@@ -278,7 +285,7 @@ writes `"lazy_load": true` and `"switch_on_request": true` into the served confi
 server then starts with nothing in memory; the first generation request — naming whichever
 installed model it likes in `"model"` — loads that model, and `GET /v1/models` lists all
 of them. Only one model is ever in memory: switching restarts the engine (~8–16 s with
-files in page cache). `KV_RESIDENT`/`API_MONITOR`/`EXTRA_USER_ARGS` and the loop-guard envs
+files in page cache). `KV_RESIDENT`/`API_MONITOR`/`EXTRA_USER_ARGS`, `ANSWER_ROOM` and the loop-guard envs
 (`REASONING_LOOP_RECOVERY`/`REPEAT_STOP_TOKENS`/`REASONING_BUDGET_TOKENS`) are applied to **every**
 config, because a switch runs the newly loaded model's own config.
 
