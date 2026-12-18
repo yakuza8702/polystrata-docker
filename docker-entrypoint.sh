@@ -48,6 +48,13 @@
 #                when your harness has its own loop guard). Written into every config like
 #                API_MONITOR; empty = leave the config's choice (the server default is on).
 #                                                                                    (default: empty = on)
+#   DECENSOR     auto | off | /path/to/map.gguf — refusal-basis projection map. auto extracts
+#                and caches a map per model/tokenizer on first start (one-time engine load);
+#                a path uses an existing controlvector GGUF (e.g. a llamAmpere decensor map);
+#                off writes false. Written into every config; empty = leave the config's choice.
+#                                                                                    (default: empty)
+#   DECENSOR_STRENGTH  projection strength when DECENSOR is set                    (default: 1.0)
+#   DECENSOR_CACHE_DIR cache folder for auto-extracted maps inside the container  (default: /data/decensor)
 #   PORT       server port                                             (default 8080)
 #   HOST       listen address                                          (default 0.0.0.0)
 #   API_KEY    key clients must present                                (default: empty)
@@ -92,6 +99,9 @@ REASONING_LOOP_RECOVERY=${REASONING_LOOP_RECOVERY:-}
 REPEAT_STOP_TOKENS=${REPEAT_STOP_TOKENS:-}
 REASONING_BUDGET_TOKENS=${REASONING_BUDGET_TOKENS:-}
 ANSWER_ROOM=${ANSWER_ROOM:-}
+DECENSOR=${DECENSOR:-}
+DECENSOR_STRENGTH=${DECENSOR_STRENGTH:-}
+DECENSOR_CACHE_DIR=${DECENSOR_CACHE_DIR:-}
 DATA_DIR=${DATA_DIR:-/data/models}
 LOG_DIR=${LOG_DIR:-}
 EXTRA_SETUP_FLAGS=${EXTRA_SETUP_FLAGS:-}
@@ -277,13 +287,15 @@ fi
 # one is appended, so a changed value is idempotent on recreate.
 if [ -n "$KV_RESIDENT" ] || [ -n "$EXTRA_USER_ARGS" ] || [ -n "$API_MONITOR" ] || \
    [ -n "$REASONING_LOOP_RECOVERY" ] || [ -n "$REPEAT_STOP_TOKENS" ] || [ -n "$REASONING_BUDGET_TOKENS" ] || \
-   [ -n "$ANSWER_ROOM" ]; then
+   [ -n "$ANSWER_ROOM" ] || [ -n "$DECENSOR" ] || [ -n "$DECENSOR_STRENGTH" ] || [ -n "$DECENSOR_CACHE_DIR" ]; then
   KV_RESIDENT="$KV_RESIDENT" EXTRA_USER_ARGS="$EXTRA_USER_ARGS" \
   API_MONITOR="$API_MONITOR" \
   REASONING_LOOP_RECOVERY="$REASONING_LOOP_RECOVERY" \
   REPEAT_STOP_TOKENS="$REPEAT_STOP_TOKENS" \
   REASONING_BUDGET_TOKENS="$REASONING_BUDGET_TOKENS" \
-  ANSWER_ROOM="$ANSWER_ROOM" .venv/bin/python - <<'PYEOF'
+  ANSWER_ROOM="$ANSWER_ROOM" \
+  DECENSOR="$DECENSOR" DECENSOR_STRENGTH="$DECENSOR_STRENGTH" DECENSOR_CACHE_DIR="$DECENSOR_CACHE_DIR" \
+  .venv/bin/python - <<'PYEOF'
 import glob, json, os, re, subprocess, sys
 
 paths = sorted(glob.glob("strata-*.json"))
@@ -325,6 +337,40 @@ if answer_raw not in ("", "true", "false", "on", "off", "yes", "no", "1", "0"):
              % os.environ["ANSWER_ROOM"])
 answer_room = {"": None, "true": True, "on": True, "yes": True, "1": True,
                "false": False, "off": False, "no": False, "0": False}[answer_raw]
+
+# Decensor: written into every config like api_monitor. Empty = leave the config's
+# choice; off writes false; auto/on enables auto-extract+cache; anything else is a map
+# path. Strength/cache dir can be supplied alongside.
+dec_raw = os.environ.get("DECENSOR", "").strip()
+dec_strength_raw = os.environ.get("DECENSOR_STRENGTH", "").strip()
+dec_cache = os.environ.get("DECENSOR_CACHE_DIR", "").strip()
+decensor = None
+if dec_raw:
+    low = dec_raw.lower()
+    if low in ("off", "false", "0", "no", "none"):
+        decensor = False
+    else:
+        if not dec_cache and os.path.isdir("/data"):
+            dec_cache = "/data/decensor"
+        spec = "auto" if low in ("on", "true", "1", "yes", "auto") else dec_raw
+        strength = None
+        if dec_strength_raw:
+            try:
+                strength = float(dec_strength_raw)
+            except ValueError:
+                sys.exit("polystrata: DECENSOR_STRENGTH must be a number, not '%s'" % dec_strength_raw)
+            if not (strength > 0.0):
+                sys.exit("polystrata: DECENSOR_STRENGTH must be greater than 0")
+        if strength is not None or dec_cache:
+            decensor = {"map": spec}
+            if strength is not None:
+                decensor["strength"] = strength
+            if dec_cache:
+                decensor["cache_dir"] = dec_cache
+        else:
+            decensor = spec
+elif dec_strength_raw or dec_cache:
+    sys.exit("polystrata: set DECENSOR to use DECENSOR_STRENGTH / DECENSOR_CACHE_DIR")
 
 # Fallback list of strata-poly engine flags, used only when the engine's --help
 # cannot be read; normally the allowed flags are derived from the installed
@@ -436,6 +482,8 @@ for path in paths:
     if answer_room is not None:   # "false" is a choice too: write false, as with api_monitor
         # A real JSON boolean: the server tests `cfg.get("answer_room") is not False`.
         cfg["answer_room"] = answer_room
+    if decensor is not None:
+        cfg["decensor"] = decensor
     with open(path, "w") as f:
         json.dump(cfg, f, indent=1)
     guards = []
@@ -449,6 +497,8 @@ for path in paths:
         print("polystrata: %s loop guards: %s" % (path, " ".join(guards)))
     if answer_room is not None:
         print("polystrata: %s answer_room: %s" % (path, "on" if answer_room else "off"))
+    if decensor is not None:
+        print("polystrata: %s decensor: %r" % (path, decensor))
     print("polystrata: %s user_args now: %s" % (path, " ".join(ua)))
 PYEOF
 fi

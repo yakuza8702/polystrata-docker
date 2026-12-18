@@ -20,6 +20,17 @@ exit 0, build green, image unpatched. That is exactly how run #6 shipped an unpa
 
 ## Current patches
 
+- **`decensor.patch`** — adds the decensor feature to `strata-poly` (refusal-basis projection map):
+  a multi-direction CUDA/HIP kernel and loader in `engine/src/kernels/cuda/cvec.cu` + `cvec.hpp`,
+  CLI `--decensor-map` / `--decensor-strength` and one-time `--decensor-extract PROBE OUT` in
+  `engine/src/poly/main.cpp` + `decensor_tool.hpp`, residual capture hooks in `qwen4.cpp` /
+  `engine.cpp`, extraction tool `terminal/tools/decensor.py` (probe generation with the model's
+  tokenizer/chat template, hash-cached extraction orchestration), server config/env wiring in
+  `terminal/serve/server.py`, and `docs/DECENSOR.md`. Existing `llamAmpere` controlvector maps
+  load directly (F32 `direction.<layer>` `[n_embd, n_modes]`). Because this patch changes
+  `engine/src`/`engine/include`, `.github/workflows/build-image.yml` compiles the patched
+  `strata-poly` in a CUDA 13 devel container on the GitHub runner and stamps the new source
+  hash into `engine/BUILD.json`; the workflow never compiles on the local host.
 - **`api-monitor-durable.patch`** — makes the API request monitor (`/api-monitor`, `GET /api/requests`)
   durable. Upstream keeps the last 100 requests in a RAM `deque` only, so a container restart loses them.
   This patch appends every completed request to a JSONL file (default `/data/api-monitor.jsonl`, the

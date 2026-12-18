@@ -1,14 +1,17 @@
 name: Build PolyStrata image
 
-# Builds the container image on GitHub's runners from the upstream's READY-MADE engine —
-# nothing is compiled, so a build takes minutes, not an hour:
+# Builds the container image on GitHub's runners from the upstream release plus this
+# repository's patches (including the decensor projection engine change):
 #
 #   1. resolve the newest simplexai-labs/PolyStrata release (or the pinned tag below)
 #   2. download its strata-poly-linux-x64-cuda13-*.tar.gz (the fast strata-poly CUDA engine)
 #   3. shallow-clone the same release tag's sources (setup.py + the Terminal's Python server)
-#   4. docker build: CUDA 13 runtime base + the engine at terminal/engine-poly/ + a prebuilt
+#   4. apply patches/*.patch to the sources
+#   5. compile the patched strata-poly in a CUDA 13 devel container ON THE RUNNER (never
+#      locally), install it over the release binary, and stamp BUILD.json's source hash
+#   6. docker build: CUDA 13 runtime base + the engine at terminal/engine-poly/ + a prebuilt
 #      Python venv + this repository's docker-entrypoint.sh
-#   5. push to ghcr.io tagged with the upstream version AND latest
+#   7. push to ghcr.io tagged with the upstream version AND latest
 #
 # Trigger: MANUAL ONLY — a user or an LLM must start every build:
 #   Actions -> Build PolyStrata image -> Run workflow  -> builds from the NEWEST upstream release,
@@ -53,7 +56,7 @@ jobs:
   build:
     name: Build from the upstream ready-made engine
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - name: Check out this repository
         uses: actions/checkout@v4
@@ -153,6 +156,62 @@ jobs:
             git apply --directory=polystrata --reverse --check "$p" \
               || { echo "::error::$p did not take effect in polystrata/"; exit 1; }
           done
+
+      - name: Cache the patched engine build
+        if: steps.plan.outputs.skip != 'true'
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-cuda13-${{ hashFiles('patches/**', '.github/workflows/build-image.yml') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-cuda13-${{ hashFiles('patches/**', '.github/workflows/build-image.yml') }}-
+            ccache-cuda13-
+
+      - name: Build the patched strata-poly engine (on this GitHub runner)
+        if: steps.plan.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p .ccache
+          # Compilation happens inside the CUDA 13 devel container on the GitHub runner; the
+          # host machine running this project never compiles PolyStrata. Same source tag and
+          # patch set as the image build, so BUILD.json's source hash matches the checkout.
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            -e CCACHE_DIR=/work/.ccache \
+            nvidia/cuda:13.0.3-devel-ubuntu24.04 bash -lc '
+              set -euo pipefail
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                ca-certificates cmake ninja-build ccache
+              nvcc --version | tail -2
+              cmake --version | head -1
+              cmake -G Ninja -S polystrata/engine -B build-poly \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_PORTABLE=ON \
+                "-DCMAKE_CUDA_ARCHITECTURES=75-real;86-real;89-real;120-real" \
+                -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+                -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+                -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+              cmake --build build-poly --target strata-poly -j "$(nproc)"
+            '
+          test -x build-poly/strata-poly
+          cp build-poly/strata-poly engine/strata-poly
+          chmod +x engine/strata-poly
+          # Stamp the patched source hash into BUILD.json so setup.py keeps this engine instead
+          # of downloading upstream's or rebuilding on first container start.
+          python3 - <<'PY'
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, "polystrata/terminal")
+          import setup
+          meta_path = Path("engine/BUILD.json")
+          meta = json.loads(meta_path.read_text(encoding="utf-8"))
+          meta["src"] = setup.source_hash(setup.ENGINE_SOURCES)
+          if "vision_src" in meta:
+              meta["vision_src"] = setup.source_hash(setup.VISION_SOURCES)
+          meta_path.write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
+          print("patched BUILD.json:", meta)
+          PY
 
       - name: Set up Docker Buildx
         if: steps.plan.outputs.skip != 'true'
