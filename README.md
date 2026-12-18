@@ -31,6 +31,9 @@ which build you are running.
 - **[docs/RUNTIME.md](docs/RUNTIME.md)** — why the run command needs
   `--ulimit memlock=-1:-1`, `--shm-size 2g` and `--stop-timeout 120`, the host requirements
   (driver 580+, container toolkit, SSD), and how first start / health checks behave.
+- **[docs/DECENSOR.md](docs/DECENSOR.md)** — the `abliterated` branch runtime decensor
+  (refusal-basis projection) workflow: `patches/decensor.patch`, GitHub Actions build, `DECENSOR`
+  env/config/auto-extraction, map compatibility and maintainer notes.
 
 ## How the image is put together
 
@@ -121,6 +124,9 @@ model — a Q6+Q8 or Q8+Q8 Qwen4 pack is 52–62 GB and streams from SSD/RAM on 
 | `KV_RESIDENT` | *(empty)* | attention-cache rows kept in VRAM, the rest streams from RAM (e.g. `32768`). The fix for `not enough VRAM to grow the attention cache` on long contexts; setup never adds it for Qwen4 on its own, the entrypoint injects it as a `user_arg` |
 | `API_MONITOR` | *(empty)* | `on` = keep the last 100 requests' prompts and answers in memory, readable at `/api-monitor` and `GET /api/requests`. The engine log carries **no reply text**, so this is the only way to see what the model actually wrote. Setup has no flag for it, so the entrypoint writes it into the config after setup — it would not survive a recreate otherwise. In memory only: lost on restart |
 | `ANSWER_ROOM` | `true` (server default) | `false` = turn the answer room off: a thinking reply is no longer wrapped up at 3/4 of its token budget (`max_tokens`, else the context) to leave room for the answer — thinking runs to the budget/context end (long-horizon tasks, or when your harness has its own loop guard). The entrypoint writes `"answer_room"` into every model's config on every start, so it is set from `.env` alone — no editing any `.json` inside the container. Empty = the server default (on) |
+| `DECENSOR` | *(empty)* | `abliterated` branch: `off` disables, `auto`/`on` enables runtime refusal-basis projection with one-time auto-extracted map cached on `/data`, or a path to a compatible GGUF map (`llamAmpere`/SmallTide format). Written into every model config on every start. See `docs/DECENSOR.md`. |
+| `DECENSOR_STRENGTH` | `1.0` | Projection strength for `DECENSOR` (must be > 0; only valid with `DECENSOR` set) |
+| `DECENSOR_CACHE_DIR` | `/data/decensor` | Cache folder for auto-extracted decensor maps (inside the container, persisted by the `/data` volume) |
 | `EXTRA_SETUP_FLAGS` | *(empty)* | space-separated `setup.py` flags appended to the first-start setup call — e.g. `--vram-reserve-mib 1536 --kv-streaming on`. Only effective on first start / recreate; a flag here wins over the explicit vars above. Allowed flags derived from the installed `setup.py --help` at start (catalogue: docs/RUNTIME.md) |
 | `EXTRA_USER_ARGS` | *(empty)* | space-separated engine (`strata-poly`) flags written into the run config's `user_args` after setup — e.g. `--conversation-cache-mib 0 --stage-read-mib 512 --vram-pool`. `user_args` is carried over by setup.py across recreates, so these survive and are deduped on every start. Allowed flags derived from the installed `strata-poly --help` at start (catalogue: docs/RUNTIME.md) |
 | `MODEL_DEFAULT` | *(empty)* | which detected model to serve when several are mounted: its config file name, config stem, `model_name` or `display_name`, exactly (case aside) — the same names a request's `"model"` may use. Empty = the newest config (the old behaviour) |
