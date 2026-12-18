@@ -821,7 +821,7 @@ index 4a14cb8c0..f7f4da4c9 100644
      /// Verifies that the caller's translation unit agrees with engine.cpp on Options/Engine sizes and key offsets.
      void check_tu_abi(const char* tu_name) const;
 diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
-index f871b9d54..42a27e914 100644
+index f871b9d54..8114b11e3 100644
 --- a/engine/src/poly/main.cpp
 +++ b/engine/src/poly/main.cpp
 @@ -10,6 +10,7 @@
@@ -896,7 +896,25 @@ index f871b9d54..42a27e914 100644
          else if (a == "--serve") want_serve = true;
  #if defined(STRATA_GPU_METAL)
          else if (a == "--metal-optimize") o.metal_optimize = true;
-@@ -7834,6 +7885,20 @@ int main(int argc, char** argv) {
+@@ -7680,14 +7731,15 @@ int main(int argc, char** argv) {
+             return 2;
+         }
+     }
+-    if (o.model.empty() || (!want_serve && ids.empty()) || max_new < 1) {
++    const bool decensor_extract = !o.decensor_extract_out.empty();
++    if (o.model.empty() || (!want_serve && ids.empty() && !decensor_extract) || max_new < 1) {
+         if (argc <= 1) {
+             usage();
+             return 2;
+         }
+         if (o.model.empty()) {
+             std::fprintf(stderr, "strata-poly: missing --model FILE.gguf (run with --help for usage)\n");
+-        } else if (!want_serve && ids.empty()) {
++        } else if (!want_serve && ids.empty() && !decensor_extract) {
+             std::fprintf(stderr, "strata-poly: pass --serve or --tokens ID,ID,... (run with --help for usage)\n");
+         } else {
+             std::fprintf(stderr, "strata-poly: --max-new must be at least 1\n");
+@@ -7834,6 +7886,20 @@ int main(int argc, char** argv) {
              std::fprintf(stderr, "strata-poly: control vector: %s\n", cvec_err.c_str());
              return 2;
          }
@@ -917,7 +935,7 @@ index f871b9d54..42a27e914 100644
  
          o.host_min_free_bytes =
              strata::core::HostRamPressurePolicy(Session::min_free_mib_to_bytes(cache.min_free_mib)).soft_floor_bytes();
-@@ -7843,6 +7908,15 @@ int main(int argc, char** argv) {
+@@ -7843,6 +7909,15 @@ int main(int argc, char** argv) {
          std::fprintf(stderr, "strata-poly: loaded in %.1f s; %d of %d routed experts in VRAM (%.1f GiB), %d CPU threads\n",
                       ms_since(t0) / 1000.0, engine.cached_experts(), engine.total_experts(), engine.cached_gib(),
                       engine.threads());
