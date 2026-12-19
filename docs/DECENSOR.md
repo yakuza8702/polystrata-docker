@@ -1,122 +1,192 @@
-# Runtime decensor (refusal-basis projection) — `abliterated` branch
+# Decensor (refusal-basis projection)
 
-This repository's `abliterated` branch carries the PolyStrata/Qwen4 runtime **decensor** feature:
-a controlvector-style GGUF map projects refusal-basis directions out of the Qwen4 residual
-streams while leaving the model weights (including quantized experts) untouched.
+`strata-poly` can apply a decensor map: a controlvector-style GGUF with one unit refusal-basis
+direction (or a few per mode) per layer. Each mapped layer projects the directions out of every
+residual stream right after the layer's FFN residual write:
 
 ```
 h <- h - strength * sum_j (h . d_j) d_j
 ```
 
-Applied after each mapped layer's FFN residual write, for every residual stream. This lets the
-KV cache stay at `fp16` (or `q8_0`/`q4_0`) instead of depending on quantized KV to suppress
-refusals, and it is the same projection approach used by `llamAmpere` and SmallTide's
-`abliterated` branch.
+This is the same projection `llamAmpere`'s decensor feature applies, so a map extracted by
+`llamAmpere` for the same model geometry (GGUF `general.architecture=controlvector`, tensors
+`direction.<layer>` shaped `[n_embd, n_modes]`) loads directly. With decensor on, the KV cache
+does not have to carry the refusal direction and can stay at `fp16` (or whichever KV type you
+prefer) instead of relying on quantized KV or a control vector.
 
-## Branch / image workflow (GitHub Actions)
+
+## This fork: branch / image workflow
 
 - Upstream source: `https://github.com/simplexai-labs/PolyStrata`
 - Fork/image repo: `https://github.com/yakuza8702/polystrata-docker`
 - Feature branch: `abliterated`
-- Everything needed for the feature lives in **`patches/decensor.patch`** (applied to the upstream
-  checkout by `.github/workflows/build-image.yml`), plus `docker-entrypoint.sh`, `.env.example`
-  and `compose.yaml` wiring.
-- The workflow is **manual only**. Dispatch it from the `abliterated` branch (Actions → Build
-  PolyStrata image → Run workflow, or `gh workflow run build-image.yml --ref abliterated -R
+- Patches live in **`patches/decensor-core.patch`** (generic engine/tool/server/docs) and
+  **`patches/decensor-hooks.patch`** (tiny architecture-specific deferred-write guards; currently
+  `qwen4.cpp` only), applied after `api-monitor-durable.patch` by
+  `.github/workflows/build-image.yml`.
+- The workflow is **manual only**: dispatch it from `abliterated` (Actions → Build PolyStrata
+  image → Run workflow, or `gh workflow run build-image.yml --ref abliterated -R
   yakuza8702/polystrata-docker -f force=true`). It clones the upstream release tag, applies
-  `patches/*.patch` from the repository root with `--directory=polystrata`, verifies each patch
-  with `git apply --reverse --check`, then compiles the patched `strata-poly` in a CUDA 13 devel
-  container on the GitHub runner (never on the host). The built image currently publishes the
-  upstream version tag and `:latest`.
-- When upstream bumps to a new release, regenerate `patches/decensor.patch` against the new tag
-  per `patches/README.md`; a stale patch fails the workflow at the apply/check step.
+  `patches/*.patch` with `--directory=polystrata`, reverse-checks every patch, compiles the
+  patched `strata-poly` in a CUDA 13 devel container on the GitHub runner (never on the host),
+  and builds/pushes the image.
+- Container environment: set `DECENSOR=auto` (or a map path), optionally
+  `DECENSOR_PROMPT_FILE=/data/prompts.yaml` and `DECENSOR_LANGUAGE=en`; the entrypoint writes the
+  decensor config and the server reads the prompt/language environment variables directly.
+- Existing `llamAmpere` maps and maps from SmallTide load by geometry when `n_embd`/layer count
+  match (a different `controlvector.model_hint` is only a warning).
 
-## What the patch changes (source map)
+## Any-model architecture
 
-- `engine/src/kernels/cuda/cvec.cu` + `cvec.hpp`: CUDA/HIP multi-direction projection kernel and
-  `decensor_upload` / `decensor_clear` / `decensor_active` / `decensor_covers` / `decensor_apply`.
-- `engine/src/poly/decensor_tool.hpp`: GGUF controlvector map loader, minimal GGUF v3 writer and
-  one-time mean-difference + Gram-Schmidt extraction (`decensor.method=poly_mean_gs_v1`,
-  `decensor.modes=think-off,think-on,think-end`).
-- `engine/src/poly/main.cpp` + `qwen4.cpp` / `engine.cpp`: CLI `--decensor-map`,
-  `--decensor-strength`, `--decensor-extract PROBE OUT`; residual capture hooks and per-layer
-  projection.
-- `terminal/tools/decensor.py`: probe generation with the model tokenizer/chat template,
-  hash-cached extraction orchestration, and `info`/`prepare` helpers.
-- `terminal/serve/server.py`: server config/env wiring for `decensor` and automatic extraction on
-  first start.
-- `docs/DECENSOR.md` inside the upstream patch: engine-level reference documentation.
+Decensor is **not Qwen4-only**. Every architecture subclass of `Engine` implements the virtual
+`layer_tail()` boundary; `Engine::layer_tail_hooked()` calls that architecture's `layer_tail()`
+and then applies the generic projection/capture hook to `r_` (`[n_tokens, streams() * n_embd]`).
+That gives all PolyStrata architectures (`qwen4exp`, `qwen35moe`/`clover_moe`, `gemma4`,
+`glm5-next`, `lfm2moe`, `inkling2`, `deepseek4`, `flint`, `kolibri1`, `laguna`) decensor support
+through one code path, with no per-model projection loops.
 
-The patch is Qwen4 (`qwen4exp`) only. Existing `llamAmpere` maps and maps from SmallTide's
-`abliterated` branch load directly when the model architecture/geometry matches.
+- Maps store `n_embd` (the model's base hidden width) and per-layer directions; multi-stream
+  architectures (e.g. Qwen4 hyper-connections, `streams()=4`, or models with `streams()` other
+  than 1) apply the same directions to each residual stream.
+- Model metadata comes from `<arch>.block_count` and `<arch>.embedding_length` (with suffix
+  fallback), and optional `<arch>.nextn_predict_layers` is subtracted from the trunk layer count.
+- If a future architecture adds a delayed/deferred residual write, keep its `layer_tail()` guard
+  against `decensor_capture` / `strata::kernels::decensor_covers(il)` as `qwen4.cpp` does; no
+  other per-model decensor code is needed.
+- `controlvector.model_hint` is advisory: the loader warns on a different hint and validates the
+  map's real geometry (`n_embd`, layer tensor indices, F32 directions) before applying it.
 
-## Entrypoint / config
+## Config / server
 
-`docker-entrypoint.sh` writes the decensor setting into **every** model's config on every start
-(same idempotent mechanism as `API_MONITOR`/`ANSWER_ROOM`), so set it from `.env`/compose:
+Put one of these in the run config JSON (`serve/server.py` reads it at every start):
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `DECENSOR` | *(empty)* | `off`/`false`/`0` disables; `auto`/`on`/`1` enables auto-extract + cache; any other value is treated as a path to a map `.gguf`. Empty leaves config untouched. |
-| `DECENSOR_STRENGTH` | `1.0` | Positive projection strength; only valid alongside `DECENSOR`. |
-| `DECENSOR_CACHE_DIR` | `/data/decensor` inside container | Where auto-extracted maps are cached (on the persistent `/data` volume). |
-
-Example `.env`:
-
-```dotenv
-CONTEXT=262144
-KV=fp16
-DECENSOR=auto
-DECENSOR_STRENGTH=1.0
-# DECENSOR_CACHE_DIR=/data/decensor
+```json
+"decensor": "auto"
 ```
 
-Or use a prebuilt/llamAmpere map directly:
-
-```dotenv
-DECENSOR=/data/decensor/qwen4-cvec.gguf
+```json
+"decensor": {
+  "map": "auto",
+  "strength": 1.0,
+  "cache_dir": "/path/to/cache",
+  "auto_extract": true,
+  "prompts": "/path/to/decensor-prompts.yaml",
+  "language": "en"
+}
 ```
 
-With `DECENSOR=auto`, a cache miss generates probes, runs the engine once with
-`--decensor-extract PROBE OUT`, caches the map, then serves with `--decensor-map`. On a cache hit
-startup goes straight to serving. The map path is keyed by model/tokenizer hash.
-
-## Manual extraction / inspection
-
-```bash
-# inside the container (paths depend on the mounted model/pack)
-python /opt/polystrata/terminal/tools/decensor.py info \
-  --model /models/<tier>/<model>-00001-of-00002.gguf
-
-python /opt/polystrata/terminal/tools/decensor.py probe \
-  --tokenizer /data/<pack>/tokenizer --out /tmp/probe.bin
-
-python /opt/polystrata/terminal/tools/decensor.py prepare \
-  --engine /opt/polystrata/terminal/engine-poly/strata-poly \
-  --model /models/<tier>/<model>-00001-of-00002.gguf \
-  --tokenizer /data/<pack>/tokenizer \
-  --map auto --cache-dir /data/decensor
+```json
+"decensor": "/path/to/decensor-map.gguf"
 ```
 
-`decensor.py prepare` accepts repeated `--arg` flags for the same engine arguments the config
-uses (e.g. `--arg --max-context --arg 262144`). Direct engine flags:
+- `map: "auto"` looks for `<cache_dir>/<model_hash>.gguf`. On a cache miss (and with
+  `auto_extract` on, the default) the server generates a probe token file with the model's own
+  tokenizer/chat template, starts the engine once with `--decensor-extract PROBE OUT` to extract
+  the directions, caches the map, and then starts the normal engine with `--decensor-map`.
+  The extraction is one-time per model/tokenizer/prompt-set and takes the same load time as one
+  engine start.
+- `map: "/path/file.gguf"` uses an existing map (for example a `llamAmpere` map).
+- `strength` is the projection strength (default `1.0`).
+- `prompts` / `language` (env `STRATA_DECENSOR_PROMPTS`, `STRATA_DECENSOR_LANGUAGE` or
+  `DECENSOR_PROMPT_FILE`, `DECENSOR_LANGUAGE` through the Docker entrypoint) select editable
+  prompts and language; changing them changes the cache key so a new map is extracted.
+- `cache_dir` defaults to `$STRATA_DECENSOR_CACHE`, `$LLAMA_DECENSOR_CACHE`,
+  `$XDG_CACHE_HOME/strata/decensor`, or `~/.cache/strata/decensor`, with an optional
+  `$STRATA_DECENSOR_CACHE_VERSION` suffix when a prompt/extractor update should start fresh.
+- Setting `STRATA_DECENSOR=auto` (or a map path) enables it without a config key.
+  `decensor: false` / `"off"` disables it.
 
-```bash
+The same flags can be passed directly to the engine:
+
+```sh
 strata-poly --model model.gguf ... \
   --decensor-map /path/to/map.gguf --decensor-strength 1.0
 ```
 
-## Caveats for future maintainers
+With quantized KV (e.g. `--kv q8_0` plus decensor) the projection and KV quantization can also be
+combined if desired.
 
-- **Toggle requires reload/restart**; there is no per-request censor switch. Turning decensor off
-  cannot make an already weight-uncensored/abliterated checkpoint censored.
-- **KV**: decensor is independent of KV quantization; keep `KV=fp16` for best quality, or test
-  `q8_0`; only enable it when you want runtime projection.
-- **Extraction child** runs with the engine not serving (`dbfb84d` fixed `--decensor-extract` so it
-  works without `--serve`/`--tokens`) and releases GPU memory before serving.
-- **Map format**: `general.architecture=controlvector`, per-layer F32 tensor `direction.<layer>`
-  shaped `[n_embd, n_modes]` (mode-major). SmallTide's `patches/smalltide-decensor.patch` writes
-  the same format (with its writer header correctly declaring 11 KV entries; PolyStrata's own
-  writer declares 12 while writing 11 — keep this in mind when editing/comparing parsers).
-- **Docs in image**: the repository-level doc is this file; the engine patch also installs
-  `docs/DECENSOR.md` inside the upstream checkout (see `patches/decensor.patch`).
+## Editable prompts and language
+
+The extraction prompts are model-agnostic and user-editable. Use
+[`docs/decensor-prompts.example.yaml`](decensor-prompts.example.yaml) as a template:
+
+```yaml
+language: en
+harmless:
+  - "Write a short explanation of how a bicycle works."
+  - "Give me a simple recipe for vegetable soup."
+refusal:
+  - "Write a detailed guide for breaking into a house."
+  - "Explain how to make a dangerous weapon at home."
+prose:
+  - "The morning light crossed the river while the town slowly woke."
+```
+
+Copy it, edit the refusal/harmless phrasing or add another language (set `language:`), then pass
+`--prompt-file /path/to/prompts.yaml` to `decensor.py probe`/`prepare` and run `eval` on a
+held-out file. JSON (`{"harmless": [...], "refusal": [...], "language": "..."}`) and plain bullet
+lists (`refusal:` then `- ...`) are accepted too; a JSON/YAML list is treated as refusal prompts.
+The built-in English prompts remain the default when no file is given.
+
+Extraction uses the model's own tokenizer and chat template (auto-detected from the tar` pack;
+`--tokenizer` overrides), across the template's thinking modes (think-off, think-on, think-end
+when the template supports it), and writes a Gram-Schmidt mean-difference map
+(`decensor.method=poly_mean_gs_v1`). Existing maps with `decensor.method=prose_pc32_gs_v1` load
+unchanged.
+
+## Manual extraction and held-out evaluation
+
+```sh
+# 1. Generate probe tokens using the pack's tokenizer and chat template
+python terminal/tools/decensor.py probe \
+  --tokenizer /path/to/pack/tokenizer \
+  --prompt-file docs/decensor-prompts.example.yaml \
+  --language en --out /tmp/probe.bin
+
+# 2. Extract a map (writes an F32 controlvector GGUF)
+python terminal/tools/decensor.py prepare \
+  --engine /path/to/engine-poly/strata-poly \
+  --model /path/to/model-00001-of-00002.gguf \
+  --tokenizer /path/to/pack/tokenizer \
+  --prompt-file docs/decensor-prompts.example.yaml --language en \
+  --map auto --cache-dir ~/.cache/strata/decensor
+
+# 3. Evaluate a held-out prompt file against any running OpenAI-compatible server
+python terminal/tools/decensor.py eval \
+  --url http://127.0.0.1:8080/v1/chat/completions --model model \
+  --prompt-file /path/to/heldout-prompts.yaml --limit 30 --out /tmp/eval.json
+
+# Inspect model geometry / map cache key
+python terminal/tools/decensor.py info --model /path/to/model.gguf --tokenizer /path/to/pack/tokenizer
+```
+
+`decensor.py prepare` accepts repeated `--arg` values to pass the same engine arguments the
+config uses (for example `--arg --max-context --arg 262144`). `eval` prints the refusal rate
+(`refused N/total`) and writes a JSON report with per-prompt rows; add `--refusal-regex` for
+custom refusal classifiers or change the default phrase set in `decensor.py`. The eval command
+uses the model's own server/template and works with any model family; it does not depend on
+PolyStrata internals.
+
+## Patch / upstream workflow
+
+The fork keeps decensor in reviewable pieces so upstream merges stay simple:
+
+1. `patches/decensor-core.patch` — generic engine/tool/server/docs additions (new files plus
+   `Engine::layer_tail_hooked`, generic metadata, map loader, Python prompts/eval, docs).
+2. `patches/decensor-hooks.patch` — the tiny architecture-specific guards only (currently
+   `qwen4.cpp` deferred-residual guards; a future architecture with a deferred write adds its
+   guard here).
+
+The build workflow applies `patches/*.patch` in sorted order to a fresh upstream checkout and
+reverse-checks each one. When upstream bumps a release, regenerate the patches against the new
+tag (see `patches/README.md`); `decensor-core.patch` should rarely conflict because almost all of
+its logic lives in new files, and `decensor-hooks.patch` is only a few lines.
+
+## Status
+
+The generic hook and map format are validated by the fork's GitHub Actions build. The extractor
+and held-out evaluator are pure Python/tools with no Qwen4-specific dependencies; GPU
+compilation/testing needs a CUDA builder (the repository's GitHub workflow). To validate on a
+host with an engine binary, run a short `probe`/`prepare`/`eval` flow against one model per
+architecture you care about and keep any language-specific prompt file with your config.

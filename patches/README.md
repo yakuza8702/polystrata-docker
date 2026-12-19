@@ -20,17 +20,20 @@ exit 0, build green, image unpatched. That is exactly how run #6 shipped an unpa
 
 ## Current patches
 
-- **`decensor.patch`** — adds the decensor feature to `strata-poly` (refusal-basis projection map):
-  a multi-direction CUDA/HIP kernel and loader in `engine/src/kernels/cuda/cvec.cu` + `cvec.hpp`,
-  CLI `--decensor-map` / `--decensor-strength` and one-time `--decensor-extract PROBE OUT` in
-  `engine/src/poly/main.cpp` + `decensor_tool.hpp`, residual capture hooks in `qwen4.cpp` /
-  `engine.cpp`, extraction tool `terminal/tools/decensor.py` (probe generation with the model's
-  tokenizer/chat template, hash-cached extraction orchestration), server config/env wiring in
-  `terminal/serve/server.py`, and `docs/DECENSOR.md`. Existing `llamAmpere` controlvector maps
-  load directly (F32 `direction.<layer>` `[n_embd, n_modes]`). Because this patch changes
-  `engine/src`/`engine/include`, `.github/workflows/build-image.yml` compiles the patched
-  `strata-poly` in a CUDA 13 devel container on the GitHub runner and stamps the new source
-  hash into `engine/BUILD.json`; the workflow never compiles on the local host.
+- **`decensor-core.patch`** — generic any-model decensor support: multi-direction CUDA/HIP
+  projection kernel in `engine/src/kernels/cuda/cvec.cu` + `engine/include/strata/kernels/cvec.hpp`;
+  `engine/src/poly/decensor_tool.hpp` map loader/writer/extraction; generic model geometry in
+  `engine/src/poly/main.cpp` (`<arch>.block_count` / `<arch>.embedding_length`, optional nextn);
+  central `Engine::layer_tail_hooked()` in `engine.hpp`/`engine.cpp` so every architecture's
+  virtual `layer_tail()` gets projection/capture without per-model loops; `terminal/serve/server.py`
+  config/env wiring; generic `terminal/tools/decensor.py` (editable JSON/YAML prompts/languages,
+  prompt-hash cache keys, `eval` held-out refusal report); `docs/DECENSOR.md` and
+  `docs/decensor-prompts.example.yaml`. Existing `llamAmpere`/SmallTide controlvector maps load by
+  geometry (`direction.<layer>` F32 `[n_embd, n_modes]`).
+- **`decensor-hooks.patch`** — only architecture-specific guards for delayed residual writes:
+  currently `engine/src/poly/qwen4.cpp` disables its FFN residual deferral when decensor capture/apply
+  covers the layer. Keep this file tiny: a future model with a deferred write adds its few guard
+  lines here; models whose `layer_tail()` writes `r_` synchronously need no per-model change.
 - **`api-monitor-durable.patch`** — makes the API request monitor (`/api-monitor`, `GET /api/requests`)
   durable. Upstream keeps the last 100 requests in a RAM `deque` only, so a container restart loses them.
   This patch appends every completed request to a JSONL file (default `/data/api-monitor.jsonl`, the
@@ -54,3 +57,16 @@ exit 0, build green, image unpatched. That is exactly how run #6 shipped an unpa
    (Commit the pristine state first, or diff against a clean checkout, so the patch contains only your delta.)
 4. Re-run the image build workflow. The "Apply this repository's patches" step fails loudly if the patch no
    longer applies; fix it against the new tag and rebuild.
+
+### Regenerating the split decensor patches
+
+The workflow applies patches alphabetically, so `decensor-core.patch` is generated against
+`upstream + api-monitor-durable.patch` (not raw upstream, because both touch `server.py`).
+`decensor-hooks.patch` is generated against raw upstream. To rebase:
+1. Clone the new upstream tag, apply `patches/api-monitor-durable.patch`, commit it as the base.
+2. Copy in the decensor files from this branch (`docs/DECENSOR.md`, `docs/decensor-prompts.example.yaml`,
+   engine decensor changes, `terminal/serve/server.py`, `terminal/tools/decensor.py`), then
+   `git diff --binary HEAD -- <core files>` → `patches/decensor-core.patch`.
+3. In a separate pristine upstream clone, diff `engine/src/poly/qwen4.cpp` (and any future model
+   with a deferred write) → `patches/decensor-hooks.patch`.
+4. Run the workflow; its reverse-check step fails loudly if any patch did not take effect.

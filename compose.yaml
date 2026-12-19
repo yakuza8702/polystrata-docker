@@ -29,6 +29,8 @@ services:
       DECENSOR: ${DECENSOR:-}              # auto = extract+cache refusal-basis map and apply it; off; or a map.gguf path (llamAmpere maps load directly)
       DECENSOR_STRENGTH: ${DECENSOR_STRENGTH:-}    # projection strength when DECENSOR is set (default 1.0)
       DECENSOR_CACHE_DIR: ${DECENSOR_CACHE_DIR:-}  # where auto-extracted maps are cached (default /data/decensor, on the volume)
+      DECENSOR_PROMPT_FILE: ${DECENSOR_PROMPT_FILE:-}  # optional editable YAML/JSON prompts (harmless/refusal/prose/language) for ANY model
+      DECENSOR_LANGUAGE: ${DECENSOR_LANGUAGE:-}        # optional language label for the prompt set (cache key includes it)
       REASONING_LOOP_RECOVERY: ${REASONING_LOOP_RECOVERY:-}   # stop|recover|wrap|off — end a reply whose reasoning repeats whole passages
       REPEAT_STOP_TOKENS: ${REPEAT_STOP_TOKENS:-}             # end a reply when one token repeats N times in a row (0 = off)
       REASONING_BUDGET_TOKENS: ${REASONING_BUDGET_TOKENS:-}   # cap every request's thinking at N tokens, then answer (0 = no cap)
