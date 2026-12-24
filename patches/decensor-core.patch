@@ -871,10 +871,10 @@ index 0000000..e239b24
 +
 +}  // namespace strata::poly::decensor_tool
 diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
-index 616e904..42fbc02 100644
+index 08403c0..118d20c 100644
 --- a/engine/src/poly/engine.cpp
 +++ b/engine/src/poly/engine.cpp
-@@ -20283,8 +20283,8 @@ void Engine::run(const int32_t* tokens, int n) {
+@@ -28026,8 +28026,8 @@ void Engine::run(const int32_t* tokens, int n) {
      const auto tail = [&](int il, int m, size_t rec) {
          Layer& L = layers_[(size_t) il];
          dbg("ffn", il, fo_, n_embd_);
@@ -885,7 +885,7 @@ index 616e904..42fbc02 100644
      };
  
      // A window's tokens, with experts on the CPU, go through the layers together or in two halves, one behind
-@@ -20565,7 +20565,7 @@ void Engine::run(const int32_t* tokens, int n) {
+@@ -28308,7 +28308,7 @@ void Engine::run(const int32_t* tokens, int n) {
  #if defined(STRATA_GPU_METAL)
                      if (max_moe > 0 && moe_done + 1 >= max_moe && bell_slot < n_bell_layers) whole_chunk_end_ = true;
  #endif
@@ -894,7 +894,7 @@ index 616e904..42fbc02 100644
                      il = next_layer(il);
  #if defined(STRATA_GPU_METAL)
                      ++moe_done;
-@@ -20806,7 +20806,7 @@ void Engine::run(const int32_t* tokens, int n) {
+@@ -28549,7 +28549,7 @@ void Engine::run(const int32_t* tokens, int n) {
      if (card && !prompt_scratch_ &&
          metal_bell_direct(n, &direct_seq, 1, n,
                            [&](Layer& L, int il) { layer_head(L, il, n); },
@@ -903,7 +903,7 @@ index 616e904..42fbc02 100644
          return;
  #endif
      DeferState pending;
-@@ -21637,7 +21637,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
+@@ -30057,7 +30057,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
                          ck(gpu::metal::submit(static_cast<gpu::Stream>(st_)), "metal bell step direct submit");
                          bell_serve();
                      }
@@ -912,7 +912,7 @@ index 616e904..42fbc02 100644
                      rows_of_ = nullptr;
                      il = next_layer(il);
                      ++moe_done;
-@@ -21851,7 +21851,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
+@@ -30331,7 +30331,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
                      prev_pass = current_pass();
                      // unrecorded (run_direct(), record_step()'s fallback): the doorbell layer by layer, as in run()
                      if (bell_ && (direct_ || !recording_)) bell_serve();
@@ -921,7 +921,7 @@ index 616e904..42fbc02 100644
                      rows_of_ = nullptr;
                  }
                  logits_rows(0, R);
-@@ -21907,7 +21907,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
+@@ -30387,7 +30387,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
                  layer_head(L, il, R);
                  rows_of_ = nullptr;
              },
@@ -930,7 +930,7 @@ index 616e904..42fbc02 100644
          if (direct_bell) out_done[0] = out_done[1] = true;
      }
  #endif
-@@ -21980,8 +21980,8 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
+@@ -30460,8 +30460,8 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
              if (il >= 0) {
                  Layer& L = layers_[(size_t) il];
                  if (add) moe_add(m);
@@ -941,7 +941,7 @@ index 616e904..42fbc02 100644
              }
              int j = il < 0 ? lo_ : il + 1;
              for (; j < hi_; ++j) {
-@@ -22199,15 +22199,15 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
+@@ -30702,15 +30702,15 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
              rows_of_ = rows.data();
              n_rows_of_ = R;
              if (replay && L.fixed) {
@@ -952,7 +952,7 @@ index 616e904..42fbc02 100644
 +                layer_tail_hooked(L, il, R);
              }
              rows_of_ = nullptr;
-         } else if (replay && L.fixed) {
+         } else if (replay && L.fixed && !step_captures_taps()) {
 -            replayed(L.tail, rec, [&] { layer_tail(L, il, R); });
 +            replayed(L.tail, rec, [&] { layer_tail_hooked(L, il, R); });
          } else {
@@ -961,7 +961,7 @@ index 616e904..42fbc02 100644
          }
      }
      if (step_pending.active) {
-@@ -22650,7 +22650,7 @@ void Engine::step_batch(const int* seqs, const int32_t* tokens, const int* row_c
+@@ -31297,7 +31297,7 @@ void Engine::step_batch(const int* seqs, const int32_t* tokens, const int* row_c
                  prev_il = il;
                  prev_pass = current_pass();
                  if (bell_ && (direct_ || !recording_)) bell_serve();
@@ -970,7 +970,7 @@ index 616e904..42fbc02 100644
                  rows_of_ = nullptr;
              }
              logits_rows(0, R);
-@@ -22722,7 +22722,7 @@ void Engine::step_batch(const int* seqs, const int32_t* tokens, const int* row_c
+@@ -31369,7 +31369,7 @@ void Engine::step_batch(const int* seqs, const int32_t* tokens, const int* row_c
              }
              rows_of_ = rows.data();
              n_rows_of_ = R;
@@ -979,25 +979,25 @@ index 616e904..42fbc02 100644
              rows_of_ = nullptr;
          }
          logits_rows(0, R);
-@@ -23188,7 +23188,7 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks, bool keep_lo
+@@ -32058,7 +32058,7 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks, bool keep_lo
                      moe_shared(L, il, 1);
                      moe_card(L, il, 1);
                  }
 -                layer_tail(L, il, 1);
 +                layer_tail_hooked(L, il, 1);
              }
+             hip_xn_f16_rows_ = 0;
              const void* out_xq = output_rows_q8(0, 1, xn_, xq_);
-             if (picks && !keep_logits && try_bitplane_picks(xn_, 1, d_picks_)) {
-@@ -23260,7 +23260,7 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks, bool keep_lo
+@@ -32131,7 +32131,7 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks, bool keep_lo
                  if (!L.moe) continue;
                  moe_shared(L, il, 1);
                  moe_card(L, il, 1);
 -                layer_tail(L, il, 1);
 +                layer_tail_hooked(L, il, 1);
              }
+             hip_xn_f16_rows_ = 0;
              output_rows(0, 1, xn_);
-             if (picks && !keep_logits && try_bitplane_picks(xn_, 1, d_picks_)) {
-@@ -23442,7 +23442,7 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
+@@ -32334,7 +32334,7 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
                      moe_shared(L, il, t);
                      moe_card(L, il, t);
                  }
@@ -1006,7 +1006,7 @@ index 616e904..42fbc02 100644
              }
              if (raw_h) {
                  const size_t dh = (size_t) draft_h_floats();
-@@ -23500,6 +23500,28 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
+@@ -32394,6 +32394,29 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
  #endif
  }
  
@@ -1032,10 +1032,11 @@ index 616e904..42fbc02 100644
 +#endif
 +}
 +
++
  void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
      eval_aborted_ = false;
-     const bool picks = !next_ && std::exchange(eval_picks_, false) && want_logits && n == 1 && d_picks_;
-@@ -23687,7 +23709,7 @@ void Engine::layer(int il, int n) {
+ #if defined(STRATA_GPU_METAL)
+@@ -32579,7 +32602,7 @@ void Engine::layer(int il, int n) {
          moe_shared(L, il, n);
          if (moe(L, il, n)) moe_add(n);
      }
@@ -1044,7 +1045,7 @@ index 616e904..42fbc02 100644
  }
  
  // A pack of read()'s calls through layer il, its rows at `rows`: each call's head at its rows of the buffers
-@@ -23722,7 +23744,7 @@ void Engine::layer_pack(int il, const Pack& p, float* rows) {
+@@ -32623,7 +32646,7 @@ void Engine::layer_pack(int il, const Pack& p, float* rows) {
              moe_shared(L, il, p.m);
              if (moe(L, il, p.m)) moe_add(p.m);
          }
@@ -1053,20 +1054,20 @@ index 616e904..42fbc02 100644
      }
      tok_ = last.tok;
  }
-@@ -24384,7 +24406,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
-                                                cudaMemcpyDeviceToDevice, cs(st_)),
-                                "moe_agg tail restore");
-                         }
--                        layer_tail(L, il, call.m);
-+                        layer_tail_hooked(L, il, call.m);
-                         fo_ = fo0;
-                         if (k == turns - 1) {
-                             if (uint8_t* state = call.mark >= 0 ? marks[call.mark].state : nullptr) {
+@@ -33340,7 +33363,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
+                                    cudaMemcpyDeviceToDevice, cs(st_)),
+                    "moe_agg tail restore");
+             }
+-            layer_tail(L, il, call.m);
++            layer_tail_hooked(L, il, call.m);
+             fo_ = fo0;
+             if (k == turns - 1) {
+                 if (uint8_t* state = call.mark >= 0 ? marks[call.mark].state : nullptr) {
 diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
-index 4a14cb8..fa5105e 100644
+index 38635d3..9459191 100644
 --- a/engine/src/poly/engine.hpp
 +++ b/engine/src/poly/engine.hpp
-@@ -112,6 +112,12 @@ struct Options {
+@@ -139,6 +139,12 @@ struct Options {
      int cvec_mode = 1;                    ///< 0 = project, 1 = add
      int cvec_single = -1;                 ///< --cvec-dir single:L
  
@@ -1079,30 +1080,30 @@ index 4a14cb8..fa5105e 100644
      int max_context = 8192;
      int threads = 0;              ///< 0: the CPUs this process may use
      std::string pin_workers;      ///< the CPU threads' CPUs: "" or "off" none (the system places them), "auto"
-@@ -411,7 +417,7 @@ int most_likely(const float* logits, int n);
+@@ -469,7 +475,7 @@ int most_likely(const float* logits, int n);
  /// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
  /// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
  /// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
--constexpr uint32_t kPolyEngineAbiRev = 37;
-+constexpr uint32_t kPolyEngineAbiRev = 38;
+-constexpr uint32_t kPolyEngineAbiRev = 56;
++constexpr uint32_t kPolyEngineAbiRev = 57;
  
  struct PolyOptionsAbiLayout {
      size_t opt_size;
-@@ -1029,6 +1035,13 @@ public:
+@@ -1351,6 +1357,13 @@ public:
+     /// Opt-in paged BasinKV: promise the blocks that saving rows [0, end) of the bound sequence may take (a pad
      /// of the MTP layer, a tail flush); false when the pool cannot give them. Default: nothing to promise.
      virtual bool prepare_save_rows(int64_t end) { (void) end; return true; }
- 
++
 +    /// Decensor extraction hook: called after layer `layer`'s residual is written, for tokens at `pos0..pos0+n-1`
 +    /// (r is [n, hc * n_embd] device memory).  Empty outside extraction mode; setting it disables deferred FFN
 +    /// residual writes so r is complete at the hook.
 +    std::function<void(int, int64_t, const float*, int, int)> decensor_capture;
 +    /// Copy `n` floats of device residual memory (r for `n_tokens` tokens, hc streams) to host.
 +    void read_residual_to_host(const float* dev, size_t n_floats, float* host) const;
-+
- protected:
-     /// Verifies that the caller's translation unit agrees with engine.cpp on Options/Engine sizes and key offsets.
-     void check_tu_abi(const char* tu_name) const;
-@@ -1181,6 +1194,10 @@ protected:
+     /// Opt-in Metal 2-segment CoW Q8_0 KV prefix slabs (STRATA_METAL_KV_COW=1, default OFF).
+     /// Separate from BasinKV's cow_prefix API above so BasinKV and Metal KV CoW never interfere.
+     virtual bool supports_kv_cow_prefix() const { return false; }
+@@ -1598,6 +1611,10 @@ protected:
      virtual void layer_head(Layer& L, int il, int n) = 0;
      /// The routed experts' sum (fo_) into the layer's output.
      virtual void layer_tail(Layer& L, int il, int n) = 0;
@@ -1114,10 +1115,10 @@ index 4a14cb8..fa5105e 100644
      /// more than once a token (a looped core).  hi_ or more ends the call's layers.
      virtual int next_layer(int il) { return il + 1; }
 diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
-index f871b9d..771fb32 100644
+index 7b4ff5f..df7c4f8 100644
 --- a/engine/src/poly/main.cpp
 +++ b/engine/src/poly/main.cpp
-@@ -10,6 +10,7 @@
+@@ -11,6 +11,7 @@
  #include "batch_df2_buckets.hpp"
  #include "dflash2_poly.hpp"
  #include "engine.hpp"
@@ -1125,7 +1126,7 @@ index f871b9d..771fb32 100644
  #include "runtime.hpp"
  #include "gguf_vocab.hpp"
  #include "grammar.hpp"
-@@ -7029,6 +7030,62 @@ static bool poly_load_control_vectors(const Options& o, std::string& err) {
+@@ -9625,6 +9626,62 @@ static bool poly_load_control_vectors(const Options& o, std::string& err) {
  #endif
  }
  
@@ -1188,7 +1189,7 @@ index f871b9d..771fb32 100644
  
  int main(int argc, char** argv) {
      std::set_terminate(on_terminate);
-@@ -7216,6 +7273,21 @@ int main(int argc, char** argv) {
+@@ -9848,6 +9905,21 @@ int main(int argc, char** argv) {
              else if (d.rfind("single:", 0) == 0) o.cvec_single = std::atoi(d.c_str() + 7);
              else { std::fprintf(stderr, "strata-poly: --cvec-dir: per-layer or single:L\n"); return 2; }
          }
@@ -1210,7 +1211,7 @@ index f871b9d..771fb32 100644
          else if (a == "--serve") want_serve = true;
  #if defined(STRATA_GPU_METAL)
          else if (a == "--metal-optimize") o.metal_optimize = true;
-@@ -7680,14 +7752,15 @@ int main(int argc, char** argv) {
+@@ -10353,14 +10425,15 @@ int main(int argc, char** argv) {
              return 2;
          }
      }
@@ -1228,7 +1229,7 @@ index f871b9d..771fb32 100644
              std::fprintf(stderr, "strata-poly: pass --serve or --tokens ID,ID,... (run with --help for usage)\n");
          } else {
              std::fprintf(stderr, "strata-poly: --max-new must be at least 1\n");
-@@ -7834,6 +7907,20 @@ int main(int argc, char** argv) {
+@@ -10507,6 +10580,20 @@ int main(int argc, char** argv) {
              std::fprintf(stderr, "strata-poly: control vector: %s\n", cvec_err.c_str());
              return 2;
          }
@@ -1249,7 +1250,7 @@ index f871b9d..771fb32 100644
  
          o.host_min_free_bytes =
              strata::core::HostRamPressurePolicy(Session::min_free_mib_to_bytes(cache.min_free_mib)).soft_floor_bytes();
-@@ -7843,6 +7930,15 @@ int main(int argc, char** argv) {
+@@ -10516,6 +10603,15 @@ int main(int argc, char** argv) {
          std::fprintf(stderr, "strata-poly: loaded in %.1f s; %d of %d routed experts in VRAM (%.1f GiB), %d CPU threads\n",
                       ms_since(t0) / 1000.0, engine.cached_experts(), engine.total_experts(), engine.cached_gib(),
                       engine.threads());
@@ -1266,10 +1267,10 @@ index f871b9d..771fb32 100644
              if (engine.pool_uncached()) {
                  std::fprintf(stderr,
 diff --git a/terminal/serve/server.py b/terminal/serve/server.py
-index d06ce1a..bdbbab0 100644
+index 7d219a5..6567df5 100644
 --- a/terminal/serve/server.py
 +++ b/terminal/serve/server.py
-@@ -16450,6 +16450,93 @@ def engine_exe(cfg: dict) -> str:
+@@ -20302,6 +20302,93 @@ def engine_exe(cfg: dict) -> str:
      return cfg["exe"] if os.path.isabs(cfg["exe"]) else os.path.abspath(os.path.join(cfg.get("cwd") or ".", cfg["exe"]))
  
  
@@ -1363,7 +1364,7 @@ index d06ce1a..bdbbab0 100644
  _start_options = {"offline": False, "batch_telemetry": None}   # the command line's: the same for every model this process starts
  
  
-@@ -16522,6 +16609,7 @@ def start_model(cfg: dict, tok, lazy: bool = False):
+@@ -20376,6 +20463,7 @@ def start_model(cfg: dict, tok, lazy: bool = False):
          exe = _component_exe(cfg["exe"], cfg)
      else:
          exe = cfg["exe"] if os.path.isabs(cfg["exe"]) else os.path.abspath(os.path.join(cfg.get("cwd") or ".", cfg["exe"]))
