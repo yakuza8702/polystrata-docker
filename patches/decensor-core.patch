@@ -871,7 +871,7 @@ index 0000000..e239b24
 +
 +}  // namespace strata::poly::decensor_tool
 diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
-index 88600a7..8b2dd12 100644
+index 88600a7..0a68a67 100644
 --- a/engine/src/poly/engine.cpp
 +++ b/engine/src/poly/engine.cpp
 @@ -31009,8 +31009,8 @@ void Engine::run(const int32_t* tokens, int n) {
@@ -903,6 +903,24 @@ index 88600a7..8b2dd12 100644
          return;
  #endif
      DeferState pending;
+@@ -32449,7 +32449,7 @@ void Engine::step_windows(const int* seqs, const int32_t* tokens, const int* cou
+                     moe_shared(L, il, R);
+                     moe_card(L, il, R);
+                 }
+-                layer_tail(L, il, R);
++                layer_tail_hooked(L, il, R);
+                 rows_of_ = nullptr;
+             }
+             logits_rows(0, R);
+@@ -32553,7 +32553,7 @@ void Engine::step_windows(const int* seqs, const int32_t* tokens, const int* cou
+                 rows_of_ = rows.data();
+                 n_rows_of_ = R;
+             }
+-            layer_tail(L, il, R);
++            layer_tail_hooked(L, il, R);
+             rows_of_ = nullptr;
+         }
+         logits_rows(0, R);
 @@ -33114,7 +33114,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
                          ck(gpu::metal::submit(static_cast<gpu::Stream>(st_)), "metal bell step direct submit");
                          bell_serve();
@@ -1006,10 +1024,20 @@ index 88600a7..8b2dd12 100644
              }
              if (raw_h) {
                  const size_t dh = (size_t) draft_h_floats();
-@@ -35471,6 +35471,29 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
+@@ -35471,6 +35471,39 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
  #endif
  }
  
++bool Engine::decensor_needs_sync(int il) const {
++    if (decensor_capture) return true;
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
++    return strata::kernels::decensor_covers(il);
++#else
++    (void) il;
++    return false;
++#endif
++}
++
 +void Engine::layer_tail_hooked(Layer& L, int il, int n) {
 +    layer_tail(L, il, n);
 +#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
@@ -1036,7 +1064,7 @@ index 88600a7..8b2dd12 100644
  void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
      eval_aborted_ = false;
  #if defined(STRATA_GPU_METAL)
-@@ -35656,7 +35679,7 @@ void Engine::layer(int il, int n) {
+@@ -35656,7 +35689,7 @@ void Engine::layer(int il, int n) {
          moe_shared(L, il, n);
          if (moe(L, il, n)) moe_add(n);
      }
@@ -1045,7 +1073,7 @@ index 88600a7..8b2dd12 100644
  }
  
  // A pack of read()'s calls through layer il, its rows at `rows`: each call's head at its rows of the buffers
-@@ -35700,7 +35723,7 @@ void Engine::layer_pack(int il, const Pack& p, float* rows) {
+@@ -35700,7 +35733,7 @@ void Engine::layer_pack(int il, const Pack& p, float* rows) {
              moe_shared(L, il, p.m);
              if (moe(L, il, p.m)) moe_add(p.m);
          }
@@ -1054,7 +1082,7 @@ index 88600a7..8b2dd12 100644
      }
      tok_ = last.tok;
  }
-@@ -36463,7 +36486,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
+@@ -36463,7 +36496,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
                                     cudaMemcpyDeviceToDevice, cs(st_)),
                     "moe_agg tail restore");
              }
@@ -1064,7 +1092,7 @@ index 88600a7..8b2dd12 100644
              if (k == turns - 1) {
                  if (uint8_t* state = call.mark >= 0 ? marks[call.mark].state : nullptr) {
 diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
-index 158b408..acfa99b 100644
+index 158b408..6fba648 100644
 --- a/engine/src/poly/engine.hpp
 +++ b/engine/src/poly/engine.hpp
 @@ -145,6 +145,12 @@ struct Options {
@@ -1089,7 +1117,7 @@ index 158b408..acfa99b 100644
  
  struct PolyOptionsAbiLayout {
      size_t opt_size;
-@@ -1383,6 +1389,13 @@ public:
+@@ -1383,6 +1389,17 @@ public:
      /// Opt-in paged BasinKV: promise the blocks that saving rows [0, end) of the bound sequence may take (a pad
      /// of the MTP layer, a tail flush); false when the pool cannot give them. Default: nothing to promise.
      virtual bool prepare_save_rows(int64_t end) { (void) end; return true; }
@@ -1100,10 +1128,14 @@ index 158b408..acfa99b 100644
 +    std::function<void(int, int64_t, const float*, int, int)> decensor_capture;
 +    /// Copy `n` floats of device residual memory (r for `n_tokens` tokens, hc streams) to host.
 +    void read_residual_to_host(const float* dev, size_t n_floats, float* host) const;
++
++    /// True when the decensor needs this layer's residual complete at layer_tail() time: extraction
++    /// is running or the map covers the layer.  Models that defer their FFN write consult this in can_defer.
++    bool decensor_needs_sync(int il) const;
      /// Opt-in Metal 2-segment CoW Q8_0 KV prefix slabs (STRATA_METAL_KV_COW=1, default OFF).
      /// Separate from BasinKV's cow_prefix API above so BasinKV and Metal KV CoW never interfere.
      virtual bool supports_kv_cow_prefix() const { return false; }
-@@ -1651,6 +1664,10 @@ protected:
+@@ -1651,6 +1668,10 @@ protected:
      virtual void layer_head(Layer& L, int il, int n) = 0;
      /// The routed experts' sum (fo_) into the layer's output.
      virtual void layer_tail(Layer& L, int il, int n) = 0;
