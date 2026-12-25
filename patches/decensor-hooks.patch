@@ -1,8 +1,8 @@
 diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
-index afdac20e4..d0334c10a 100644
+index dab6c94..91975c2 100644
 --- a/engine/src/poly/qwen4.cpp
 +++ b/engine/src/poly/qwen4.cpp
-@@ -7062,7 +7062,12 @@ void Qwen4::layer_tail(Layer&, int il, int n) {
+@@ -13101,7 +13101,12 @@ void Qwen4::layer_tail(Layer&, int il, int n) {
          const bool can_defer = !layer_major_read_ && !loop_on() &&
                                 (whole_rec_ || (n >= kStageRows && !rows_of_ && !in_step_)) &&
                                 !whole_chunk_end_ && !opt_.dump && il + 1 < hi_ &&
@@ -16,12 +16,21 @@ index afdac20e4..d0334c10a 100644
          if (can_defer) {
              if (opt_.defer_rank >= 0 && n <= kStageRows && gr_inj_def_ && can_defer_step(il)) {
                  copy2(gr_inj_ffn_, gr_inj_def_, n * hc_, nullptr, nullptr, 0, st_);
-@@ -7098,6 +7103,8 @@ void Qwen4::layer_tail(Layer&, int il, int n) {
-     if (cuda_defer_gr && !moe_left_ && !loop_on() && !opt_.dump && il + 1 < hi_ &&
+@@ -13145,6 +13150,8 @@ void Qwen4::layer_tail(Layer&, int il, int n) {
+                 cuda_defer_gr && !moe_left_ && !loop_on() && !opt_.dump && il + 1 < hi_ &&
+                 !blocks_[(size_t) (il + 1)].has_ple &&
+                 !strata::kernels::cvec().covers(il) &&
++                !decensor_capture &&
++                !strata::kernels::decensor_covers(il) &&
+                 !(opt_.defer_rank >= 0 && n <= kStageRows && gr_inj_def_ && can_defer_step(il)) &&
+                 !(df2_ && !df2_tap_block_input_ && !rows_of_ && !in_step_ && il < (int) df2_tap_slot_.size() &&
+                   df2_tap_slot_[(size_t) il] >= 0) &&
+@@ -13187,6 +13194,8 @@ void Qwen4::layer_tail(Layer&, int il, int n) {
+     if (cuda_defer_gr && !loop_on() && !opt_.dump && il + 1 < hi_ &&
          !blocks_[(size_t) (il + 1)].has_ple &&
          !strata::kernels::cvec().covers(il) &&
 +        !decensor_capture &&
 +        !strata::kernels::decensor_covers(il) &&
          !(opt_.defer_rank >= 0 && n <= kStageRows && gr_inj_def_ && can_defer_step(il)) &&
-         !(df2_ && !df2_tap_block_input_ && !rows_of_ && !in_step_ && il < (int) df2_tap_slot_.size() &&
-           df2_tap_slot_[(size_t) il] >= 0) &&
+         !(df2_ && !df2_tap_block_input_ && il < (int) df2_tap_slot_.size() &&
+           df2_tap_slot_[(size_t) il] >= 0)) {
