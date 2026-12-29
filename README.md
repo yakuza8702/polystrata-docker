@@ -219,6 +219,7 @@ control everything.
 |---|---|
 | A manual run is skipped instantly | That version tag already exists in ghcr.io. Re-run with `force=true`. |
 | `no .gguf files in /models` | The mount is empty or points at the wrong folder — it must contain BOTH shards (`-00001-of-00002.gguf` and `-00002-of-00002.gguf`), directly or in its tier subdirectories. |
+| `strata-poly: cannot open …-00002-of-00002.gguf` | The PLE/engram shard is not beside the first shard. The entrypoint now finds it under `/models` and adds `--ple-gguf` by itself, or the decensor names the missing file at startup; put both shards in one folder, or set `EXTRA_USER_ARGS=--ple-gguf /abs/path`. |
 | A mounted model never appears in `/v1/models` | Its folder has no `*-00001-of-*.gguf` (only the second shard, or only an mmproj) — the tier is skipped at startup; check `docker logs polystrata` for the folder list. |
 | The container stays unhealthy for a long time | Normal on first start: the pack is being prepared and the model loaded. Watch `docker logs polystrata`. |
 | `docker pull` says *not found* / *denied* | The package is still private: see "First push" above. |

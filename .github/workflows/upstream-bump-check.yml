@@ -1,0 +1,37 @@
+name: Upstream bump check
+# Weekly (or on demand): regenerate this repository's patches against the newest upstream
+# release and fail when they had to change, so a new PolyStrata release surfaces conflicts
+# here instead of inside an image build.  See patches/README.md and scripts/refresh-patches.sh.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "simplexai-labs/PolyStrata tag to check (empty = newest release)"
+        required: false
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve the upstream tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.upstream_tag }}
+        run: |
+          ref=${REF:-$(gh api repos/simplexai-labs/PolyStrata/releases/latest --jq .tag_name)}
+          echo "tag=$ref" >> "$GITHUB_OUTPUT"
+      - name: Refresh and verify the patches
+        run: sh scripts/refresh-patches.sh "${{ steps.tag.outputs.tag }}" "$RUNNER_TEMP/w"
+      - name: Report a changed patch
+        run: |
+          if ! git diff --quiet -- patches/; then
+            echo "::error::the patches had to change for ${{ steps.tag.outputs.tag }}; open a PR carrying the regenerated patches"
+            git diff --stat -- patches/
+            exit 1
+          fi
+          echo "the patches still apply to ${{ steps.tag.outputs.tag }} unchanged"

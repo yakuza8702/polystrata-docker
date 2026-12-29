@@ -29,7 +29,12 @@ exit 0, build green, image unpatched. That is exactly how run #6 shipped an unpa
   config/env wiring; generic `terminal/tools/decensor.py` (editable JSON/YAML prompts/languages,
   prompt-hash cache keys, `eval` held-out refusal report); `docs/DECENSOR.md` and
   `docs/decensor-prompts.example.yaml`. Existing `llamAmpere`/SmallTide controlvector maps load by
-  geometry (`direction.<layer>` F32 `[n_embd, n_modes]`).
+  geometry (`direction.<layer>` F32 `[n_embd, n_modes]`).  It also carries
+  `engine/src/poly/runtime.hpp` (a missing split shard names `--ple-gguf` and the one-folder
+  remedy instead of a bare `cannot open <path>`), and `terminal/tools/decensor.py` fails at once
+  when the PLE/engram shard is missing, folds the PLE file's identity into the cache key and
+  serialises one extraction per cache hash; the extraction subprocess receives the merged engine
+  flags, so `--ple-gguf` (user_args) reaches it.
 - **`decensor-hooks.patch`** — only architecture-specific guards for delayed residual writes:
   currently `engine/src/poly/qwen4.cpp` disables its FFN residual deferral when decensor capture/apply
   covers the layer. Keep this file tiny: a future model with a deferred write adds its few guard
@@ -42,6 +47,11 @@ exit 0, build green, image unpatched. That is exactly how run #6 shipped an unpa
   Touches `terminal/serve/server.py` only.
 
 ## Regenerating a patch after an upstream bump
+`scripts/refresh-patches.sh <tag>` does the whole job for the two decensor patches: it clones the
+tag, applies `api-monitor-durable` as the base, stops at the first conflict (nothing is rewritten,
+the workdir is kept for `git apply --3way`), and on success rewrites both decensor patches and
+verifies them on a fresh clone exactly like the image build does.  The scheduled *Upstream bump
+check* workflow runs it weekly and fails when the patches had to change.  By hand:
 
 1. Clone the new upstream tag and check whether the patched file still contains the patch's context:
    ```sh

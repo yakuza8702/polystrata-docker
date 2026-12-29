@@ -1,9 +1,9 @@
 diff --git a/docs/DECENSOR.md b/docs/DECENSOR.md
 new file mode 100644
-index 0000000..341ed18
+index 0000000..1bdb380
 --- /dev/null
 +++ b/docs/DECENSOR.md
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,187 @@
 +# Decensor (refusal-basis projection)
 +
 +`strata-poly` can apply a decensor map: a controlvector-style GGUF with one unit refusal-basis
@@ -77,6 +77,11 @@ index 0000000..341ed18
 +- `cache_dir` defaults to `$STRATA_DECENSOR_CACHE`, `$LLAMA_DECENSOR_CACHE`,
 +  `$XDG_CACHE_HOME/strata/decensor`, or `~/.cache/strata/decensor`, with an optional
 +  `$STRATA_DECENSOR_CACHE_VERSION` suffix when a prompt/extractor update should start fresh.
++- The PLE/engram n-gram table (the second GGUF shard of a qwen4exp split model) is part of the
++  cache key: the `--ple-gguf` file, or the sibling shard-2 the engine derives from `--model`, is
++  hashed into `<model_hash>.gguf`, so switching the engram quant re-extracts instead of reusing a
++  map made from a different table. A missing table fails at once, naming the file and the
++  `--ple-gguf` remedy, instead of dying inside the extraction engine.
 +- Setting `STRATA_DECENSOR=auto` (or a map path) enables it without a config key.
 +  `decensor: false` / `"off"` disables it.
 +
@@ -89,6 +94,18 @@ index 0000000..341ed18
 +
 +With quantized KV (e.g. `--kv q8_0` plus decensor) the projection and KV quantization can also be
 +combined if desired.
++
++## Where the PLE/engram shard lives
++
++- A qwen4exp split model keeps its PLE/engram n-gram table in its second GGUF shard; the engine
++  reads it from there unless `--ple-gguf PATH` names another file.
++- The Docker entrypoint resolves this per config before anything loads: an explicit `--ple-gguf`
++  (via `EXTRA_USER_ARGS`) wins; else the sibling shard-2 beside the first shard; else the first
++  match under `/models` (three folders deep), which is then added as `--ple-gguf`; else startup
++  fails naming the missing file and the remedy.  No hardlink is needed.
++- The decensor extraction subprocess receives the same merged engine flags, so a map is always
++  built from the same PLE table the server will use; a missing table fails at once, with the
++  file named, instead of inside the extraction engine.
 +
 +## Editable prompts and language
 +
@@ -1298,11 +1315,31 @@ index 137655f..aa412a3 100644
          if (engine.ram_experts_mib() >= 0) {
              if (engine.pool_uncached()) {
                  std::fprintf(stderr,
+diff --git a/engine/src/poly/runtime.hpp b/engine/src/poly/runtime.hpp
+index ac9b42f..ab0a2e7 100644
+--- a/engine/src/poly/runtime.hpp
++++ b/engine/src/poly/runtime.hpp
+@@ -398,7 +398,14 @@ public:
+                             if (!probe) continue;
+                             std::fclose(probe);
+                         }
+-                        files_.push_back(std::make_unique<GgufFile>(cand));
++                        try {
++                            files_.push_back(std::make_unique<GgufFile>(cand));
++                        } catch (const std::exception& e) {
++                            throw std::runtime_error(std::string(e.what()) +
++                                ": the later split files are found by the first file's name; put every "
++                                "shard of the model in one folder, or pass --ple-gguf PATH naming the "
++                                "file that holds its PLE/engram n-gram table");
++                        }
+                         paths_.push_back(cand);
+                     }
+                 }
 diff --git a/terminal/serve/server.py b/terminal/serve/server.py
-index 667663b..a5471da 100644
+index 667663b..09591c6 100644
 --- a/terminal/serve/server.py
 +++ b/terminal/serve/server.py
-@@ -21180,6 +21180,93 @@ def engine_exe(cfg: dict) -> str:
+@@ -21180,6 +21180,95 @@ def engine_exe(cfg: dict) -> str:
      return cfg["exe"] if os.path.isabs(cfg["exe"]) else os.path.abspath(os.path.join(cfg.get("cwd") or ".", cfg["exe"]))
  
  
@@ -1370,7 +1407,8 @@ index 667663b..a5471da 100644
 +        if dc["map"].strip().lower() in ("auto", "on", "true", "1", "") and not dc["auto_extract"]:
 +            # Auto but no extraction: only use an existing cached map for this model + prompt set.
 +            meta = D.model_meta(model)
-+            fp = D.model_hash(model, meta, tok_dir, p_hash)
++            fp = D.model_hash(model, meta, tok_dir, p_hash,
++                              ple=D.ple_source(model, user_args.merge(args, user_args.capture(cfg))))
 +            cdir = Path(dc["cache_dir"]) if dc.get("cache_dir") else D.default_cache_dir()
 +            cached = cdir / f"{fp}.gguf"
 +            if not cached.is_file():
@@ -1380,7 +1418,8 @@ index 667663b..a5471da 100644
 +        else:
 +            map_path = D.ensure_map(
 +                engine=exe, model=model, tokenizer_dir=tok_dir, map_spec=dc["map"],
-+                cache_dir=dc["cache_dir"], strength=strength, engine_args=args,
++                cache_dir=dc["cache_dir"], strength=strength,
++                engine_args=user_args.merge(args, user_args.capture(cfg)),
 +                env=env, max_tokens=(dc["max_tokens"] or D.DEFAULT_MAX_TOKENS),
 +                offline=offline, prompt_file=prompts, language=language,
 +                log=lambda s: print(f"[strata] {s}", flush=True))
@@ -1396,7 +1435,7 @@ index 667663b..a5471da 100644
  _start_options = {"offline": False, "batch_telemetry": None}   # the command line's: the same for every model this process starts
  
  
-@@ -21254,6 +21341,7 @@ def start_model(cfg: dict, tok, lazy: bool = False):
+@@ -21254,6 +21343,7 @@ def start_model(cfg: dict, tok, lazy: bool = False):
          exe = _component_exe(cfg["exe"], cfg)
      else:
          exe = cfg["exe"] if os.path.isabs(cfg["exe"]) else os.path.abspath(os.path.join(cfg.get("cwd") or ".", cfg["exe"]))
@@ -1406,10 +1445,10 @@ index 667663b..a5471da 100644
          apply_ready_timeout(cfg)
 diff --git a/terminal/tools/decensor.py b/terminal/tools/decensor.py
 new file mode 100644
-index 0000000..1fd67e4
+index 0000000..018821f
 --- /dev/null
 +++ b/terminal/tools/decensor.py
-@@ -0,0 +1,522 @@
+@@ -0,0 +1,576 @@
 +#!/usr/bin/env python3
 +"""Decensor probe generation, cache management and one-time extraction for strata-poly.
 +
@@ -1429,10 +1468,12 @@ index 0000000..1fd67e4
 +import hashlib
 +import json
 +import os
++import re
 +import struct
 +import subprocess
 +import sys
 +import tempfile
++import time
 +from pathlib import Path
 +
 +HERE = Path(__file__).resolve().parent
@@ -1676,8 +1717,25 @@ index 0000000..1fd67e4
 +    os.replace(tmp, path)
 +
 +
++SHARD_SPLIT_RE = re.compile(r"-(\d{5,})-of-(\d{5,})\.gguf$")
++
++
++def ple_source(model: str | Path, engine_args: list[str] | None = None) -> Path | None:
++    """The file the engine reads the PLE/engram n-gram table from for `model`: the --ple-gguf
++    argument when engine_args names one, else the next split shard beside the first shard, else
++    None when the model is a single file (its PLE table lives in that file)."""
++    args = list(engine_args or [])
++    for i, a in enumerate(args):
++        if a == "--ple-gguf" and i + 1 < len(args):
++            return Path(args[i + 1])
++    m = SHARD_SPLIT_RE.search(str(model))
++    if not m:
++        return None
++    return Path(str(model)[:m.start()] + "-%05d-of-%s.gguf" % (int(m.group(1)) + 1, m.group(2)))
++
++
 +def model_hash(model_path: str | Path, meta: dict | None = None, tokenizer_dir: str | Path | None = None,
-+               prompt_hash_value: str | None = None) -> str:
++               prompt_hash_value: str | None = None, ple: str | Path | None = None) -> str:
 +    meta = meta or model_meta(model_path)
 +    md = meta["metadata"]
 +    h = hashlib.sha256()
@@ -1697,6 +1755,15 @@ index 0000000..1fd67e4
 +            h.update(f.read(1024 * 1024))
 +    except OSError:
 +        h.update(str(p).encode())
++    if ple is not None:
++        h.update(b"ple\0")
++        p2 = Path(ple)
++        try:
++            h.update(struct.pack("<Q", p2.stat().st_size))
++            with p2.open("rb") as f:
++                h.update(f.read(1024 * 1024))
++        except OSError:
++            h.update(str(p2).encode())
 +    if tokenizer_dir is not None:
 +        tpl = Path(tokenizer_dir) / "chat_template.jinja"
 +        if tpl.is_file():
@@ -1755,7 +1822,13 @@ index 0000000..1fd67e4
 +    meta = model_meta(model)
 +    prompts_for_hash = load_prompts(prompt_file, language=language)
 +    p_hash = prompt_hash(prompts_for_hash)
-+    fp = model_hash(model, meta, tokenizer_dir, p_hash)
++    ple = ple_source(model, engine_args)
++    if ple is not None and not ple.is_file():
++        raise FileNotFoundError(
++            f"the PLE/engram shard of {model} is missing: {ple} does not exist. Put every shard of "
++            f"the model in one folder, or pass --ple-gguf PATH (EXTRA_USER_ARGS) naming the file "
++            f"that holds its PLE/engram n-gram table.")
++    fp = model_hash(model, meta, tokenizer_dir, p_hash, ple=ple)
 +    cdir = Path(cache_dir) if cache_dir else default_cache_dir()
 +    cdir.mkdir(parents=True, exist_ok=True)
 +    out = cdir / f"{fp}.gguf"
@@ -1765,6 +1838,21 @@ index 0000000..1fd67e4
 +        return out
 +    if engine is None or not Path(engine).is_file():
 +        raise FileNotFoundError(f"decensor extraction needs the engine binary: {engine}")
++    lock_path = cdir / f".{fp}.lock"
++    deadline = time.time() + 1800
++    fd = None
++    while fd is None:                                  # one extraction per cache hash at a time
++        if out.is_file() and out.stat().st_size > 0:
++            if log:
++                log(f"[decensor] using cached map {out} (hash {fp}) written by another process")
++            return out
++        try:
++            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
++        except FileExistsError:
++            if time.time() > deadline:
++                raise TimeoutError(f"decensor extraction of {out} is held by another process "
++                                   f"for over 30 minutes")
++            time.sleep(5)
 +    probes, pmeta = build_probe(tokenizer_dir, max_tokens=max_tokens, prompt_file=prompt_file,
 +                                language=language)
 +    if log:
@@ -1795,6 +1883,11 @@ index 0000000..1fd67e4
 +        try:
 +            if map_tmp.exists():
 +                map_tmp.unlink()
++        except OSError:
++            pass
++        os.close(fd)
++        try:
++            lock_path.unlink()
 +        except OSError:
 +            pass
 +    if log:
