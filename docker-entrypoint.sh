@@ -296,7 +296,7 @@ if [ -n "$KV_RESIDENT" ] || [ -n "$EXTRA_USER_ARGS" ] || [ -n "$API_MONITOR" ] |
   ANSWER_ROOM="$ANSWER_ROOM" \
   DECENSOR="$DECENSOR" DECENSOR_STRENGTH="$DECENSOR_STRENGTH" DECENSOR_CACHE_DIR="$DECENSOR_CACHE_DIR" \
   .venv/bin/python - <<'PYEOF'
-import glob, json, os, re, subprocess, sys
+import fnmatch, glob, json, os, re, subprocess, sys
 
 paths = sorted(glob.glob("strata-*.json"))
 kv = os.environ.get("KV_RESIDENT", "")
@@ -450,50 +450,20 @@ def find_under(root, name, depth=3):  # first file called `name` at most `depth`
             return os.path.join(dirpath, name)
     return None
 
+def find_under_glob(root, pat, depth=3):  # first file whose name matches `pat`, same depth limit
+    base = root.rstrip("/").count("/")
+    for dirpath, dirnames, filenames in os.walk(root):
+        if dirpath.count("/") - base > depth:
+            dirnames[:] = []
+        for fn in sorted(filenames):
+            if fnmatch.fnmatch(fn, pat):
+                return os.path.join(dirpath, fn)
+    return None
+
 for path in paths:
     with open(path) as f:
         cfg = json.load(f)
     ua = list(cfg.get("user_args") or [])
-    # A split model whose second shard (its PLE/engram n-gram table) is not beside its first
-    # would die deep inside the engine ("cannot open ...-00002-of-00002.gguf"), minutes into
-    # the start and after any decensor extraction.  Resolve it here instead: honour an
-    # explicit --ple-gguf, else look for the sibling under the models root and add
-    # --ple-gguf by itself, else fail now with the remedy.
-    gen = list(cfg.get("args") or [])
-    model = None
-    for i, a in enumerate(gen):
-        if a in ("--model", "--native") and i + 1 < len(gen):
-            model = gen[i + 1]
-            break
-    if model and not os.path.isabs(model) and cfg.get("cwd"):
-        model = os.path.abspath(os.path.join(cfg["cwd"], model))
-    if model and "--no-ple" not in gen and "--ple-gguf" not in ua:
-        m = re.search(r"-(\d{5,})-of-(\d{5,})\.gguf$", model)
-        if m:
-            sibling = model[:m.start()] + "-%05d-of-%s.gguf" % (int(m.group(1)) + 1, m.group(2))
-            if not os.path.isfile(sibling):
-                root = os.environ.get("POLYSTRATA_MODELS_ROOT", "/models")
-                found = find_under(root, os.path.basename(sibling))
-                if found and "--ple-gguf" in allow_for(cfg):
-                    ua = drop(ua, "--ple-gguf") + ["--ple-gguf", found]
-                    print("polystrata: %s: the PLE/engram shard is not beside %s; found %s — using --ple-gguf"
-                          % (path, model, found))
-                elif found:
-                    print("polystrata: warning: %s: found %s but the installed strata-poly does not "
-                          "list --ple-gguf; leaving it out" % (path, found), file=sys.stderr)
-                elif not found:
-                    sys.exit("polystrata: %s: the PLE/engram shard %s of %s is neither beside it nor "
-                             "under %s — put both shards of the model in one folder, or set "
-                             "EXTRA_USER_ARGS=--ple-gguf /abs/path" % (path, sibling, model, root))
-    if "--ple-gguf" in ua:              # a stored/explicit path that no longer exists fails here
-        try:
-            i = ua.index("--ple-gguf")
-            ple_path = ua[i + 1]
-        except (ValueError, IndexError):
-            ple_path = None
-        if ple_path and not os.path.isfile(ple_path):
-            sys.exit("polystrata: %s: --ple-gguf names %s, which does not exist — fix the path or "
-                     "remove it from EXTRA_USER_ARGS" % (path, ple_path))
     if kv:
         ua = drop(ua, "--kv-resident")
         ua += ["--kv-resident", kv]
@@ -518,6 +488,53 @@ for path in paths:
                 ua.append(val)
             i += 1
     cfg["user_args"] = ua
+    # A split model whose second shard (its PLE/engram n-gram table) is not beside its first
+    # would die deep inside the engine ("cannot open ...-00002-of-00002.gguf"), minutes into
+    # the start and after any decensor extraction.  Resolve it here instead: honour an
+    # explicit --ple-gguf, else look for the sibling under the models root and add
+    # --ple-gguf by itself, else fail now with the remedy.  This runs AFTER EXTRA_USER_ARGS is
+    # merged into ua above, so an explicit --ple-gguf from the environment is visible here.
+    gen = list(cfg.get("args") or [])
+    model = None
+    for i, a in enumerate(gen):
+        if a in ("--model", "--native") and i + 1 < len(gen):
+            model = gen[i + 1]
+            break
+    if model and not os.path.isabs(model) and cfg.get("cwd"):
+        model = os.path.abspath(os.path.join(cfg["cwd"], model))
+    if model and "--no-ple" not in gen and "--ple-gguf" not in ua:
+        m = re.search(r"-(\d{5,})-of-(\d{5,})\.gguf$", model)
+        if m:
+            sibling = model[:m.start()] + "-%05d-of-%s.gguf" % (int(m.group(1)) + 1, m.group(2))
+            if not os.path.isfile(sibling):
+                root = os.environ.get("POLYSTRATA_MODELS_ROOT", "/models")
+                found = find_under(root, os.path.basename(sibling))
+                via = "shard"
+                if not found:
+                    # Some setups keep the PLE table in its own folder under another name
+                    # ("…-engram-BF16.gguf_file"); accept that too rather than failing.
+                    found = find_under_glob(root, "*engram*")
+                    via = "engram table"
+                if found and "--ple-gguf" in allow_for(cfg):
+                    ua = drop(ua, "--ple-gguf") + ["--ple-gguf", found]
+                    print("polystrata: %s: the PLE/engram %s is not beside %s; found %s — using --ple-gguf"
+                          % (path, via, model, found))
+                elif found:
+                    print("polystrata: warning: %s: found %s but the installed strata-poly does not "
+                          "list --ple-gguf; leaving it out" % (path, found), file=sys.stderr)
+                elif not found:
+                    sys.exit("polystrata: %s: the PLE/engram shard %s of %s is neither beside it nor "
+                             "under %s — put both shards of the model in one folder, or set "
+                             "EXTRA_USER_ARGS=--ple-gguf /abs/path" % (path, sibling, model, root))
+    if "--ple-gguf" in ua:              # a stored/explicit path that no longer exists fails here
+        try:
+            i = ua.index("--ple-gguf")
+            ple_path = ua[i + 1]
+        except (ValueError, IndexError):
+            ple_path = None
+        if ple_path and not os.path.isfile(ple_path):
+            sys.exit("polystrata: %s: --ple-gguf names %s, which does not exist — fix the path or "
+                     "remove it from EXTRA_USER_ARGS" % (path, ple_path))
     if monitor is not None:   # "off" is a choice too: write false, as before
         # A real JSON boolean: server.py tests `cfg.get("api_monitor") is True`,
         # so the string "true" is not enough.
