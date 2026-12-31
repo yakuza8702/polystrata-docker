@@ -1,58 +1,46 @@
-# PolyStrata (the fast strata-poly engine) + your own Qwen4 GGUFs, built by this repository's
-# GitHub Actions workflow from the upstream ready-made engine (nothing compiled).
+# PolyStrata — single model per container.
 #
-#   cp .env.example .env        # then set GGUF_DIR and API_KEY:  openssl rand -hex 24
+#   cp .env.example .env        # set GGUF_DIR (model folder) and API_KEY: openssl rand -hex 24
 #   docker compose up -d
-#   docker compose logs -f      # the first start prepares the pack (minutes), then serves
+#   docker compose logs -f      # first start prepares the pack (minutes), then serves
 #
-# The image comes from the "Build PolyStrata image" workflow. Pin a version with POLYSTRATA_IMAGE,
-# e.g. ghcr.io/yakuza8702/polystrata-docker:0.2.20-poly.10
+# The image comes from "Build PolyStrata image". Pin a version with POLYSTRATA_IMAGE.
 services:
   polystrata:
     image: ${POLYSTRATA_IMAGE:-ghcr.io/yakuza8702/polystrata-docker:latest}
     container_name: polystrata
     restart: unless-stopped
     ports:
-      - "${POLYSTRATA_BIND:-127.0.0.1}:${POLYSTRATA_PORT:-8080}:8080"  # 0.0.0.0 = reachable from other computers (keep the key!)
+      - "${POLYSTRATA_BIND:-127.0.0.1}:${POLYSTRATA_PORT:-8080}:8080"
     environment:
-      GGUF_DIR: /models                  # the read-only mount below: one model folder, or a root of tier folders (each subdir = one model)
-      CONTEXT: ${CONTEXT:-131072}        # max context tokens
-      KV: ${KV:-q8_0}                    # fp16 (best) | q8_0 | q4_0 (least RAM)
-      MTP: ${MTP:-off}                   # on = use the model's MTP draft layer
-      VISION: ${VISION:-no}              # yes = also serve picture inputs
-      # PARALLEL: ${PARALLEL:-2}         # engine batch slots
-      KV_RESIDENT: ${KV_RESIDENT:-}        # keep N attention-cache rows in VRAM, stream the rest from RAM (e.g. 32768)
-      MODEL_DEFAULT: ${MODEL_DEFAULT:-}    # which detected model to serve by default (config name / stem / model_name / display_name); empty = newest
-      LAZY_LOAD: ${LAZY_LOAD:-on}          # on = start idle, first request (naming any installed model) loads it; off = load the default model at start
-      API_MONITOR: ${API_MONITOR:-}        # on = keep the last 100 requests (in memory AND appended to /data/api-monitor.jsonl, so they survive a restart) for /api-monitor
-      ANSWER_ROOM: ${ANSWER_ROOM:-}        # true (default) = wrap thinking at 3/4 of the token budget so the answer has room; false = off (thinking runs to the budget/context end)
-      DECENSOR: ${DECENSOR:-}              # auto = extract+cache refusal-basis map and apply it; off; or a map.gguf path (llamAmpere maps load directly)
-      DECENSOR_STRENGTH: ${DECENSOR_STRENGTH:-}    # projection strength when DECENSOR is set (default 1.0)
-      DECENSOR_CACHE_DIR: ${DECENSOR_CACHE_DIR:-}  # where auto-extracted maps are cached (default /data/decensor, on the volume)
-      DECENSOR_PROMPT_FILE: ${DECENSOR_PROMPT_FILE:-}  # optional editable YAML/JSON prompts (harmless/refusal/prose/language) for ANY model
-      DECENSOR_LANGUAGE: ${DECENSOR_LANGUAGE:-}        # optional language label for the prompt set (cache key includes it)
-      REASONING_LOOP_RECOVERY: ${REASONING_LOOP_RECOVERY:-}   # stop|recover|wrap|off — end a reply whose reasoning repeats whole passages
-      REPEAT_STOP_TOKENS: ${REPEAT_STOP_TOKENS:-}             # end a reply when one token repeats N times in a row (0 = off)
-      REASONING_BUDGET_TOKENS: ${REASONING_BUDGET_TOKENS:-}   # cap every request's thinking at N tokens, then answer (0 = no cap)
-      # API_MONITOR_FILE: ${API_MONITOR_FILE:-}  # append them somewhere else; unset/empty = /data/api-monitor.jsonl, "off" = memory only
-      EXTRA_SETUP_FLAGS: ${EXTRA_SETUP_FLAGS:-}   # space-separated setup.py flags on first start (e.g. --vram-reserve-mib 1536); docs/RUNTIME.md
-      EXTRA_USER_ARGS: ${EXTRA_USER_ARGS:-}      # space-separated engine flags -> config user_args, survive recreate (e.g. --conversation-cache-mib 0); docs/RUNTIME.md
-      LOG_DIR: /logs                     # every model's engine log is written to this one folder inside the container (bind-mount it below)
+      GGUF_DIR: /models                     # the read-only mount below — one model folder with both shards
+      CONTEXT: ${CONTEXT:-131072}
+      KV: ${KV:-q8_0}                       # fp16 | q8_0 | q4_0
+      MTP: ${MTP:-off}                      # on = use the model's MTP draft layer
+      VISION: ${VISION:-no}                 # yes = also serve picture inputs
+      KV_RESIDENT: ${KV_RESIDENT:-}         # keep N attention-cache rows in VRAM; rest from RAM (e.g. 32768)
+      LAZY_LOAD: ${LAZY_LOAD:-off}          # on = start idle, first request loads the model
+      API_MONITOR: ${API_MONITOR:-}         # on = keep last 100 requests for /api-monitor
+      ANSWER_ROOM: ${ANSWER_ROOM:-}         # true (default) | false
+      DECENSOR: ${DECENSOR:-}               # auto | off | path/to/map.gguf
+      DECENSOR_STRENGTH: ${DECENSOR_STRENGTH:-}
+      DECENSOR_CACHE_DIR: ${DECENSOR_CACHE_DIR:-}
+      DECENSOR_PROMPT_FILE: ${DECENSOR_PROMPT_FILE:-}
+      DECENSOR_LANGUAGE: ${DECENSOR_LANGUAGE:-}
+      REASONING_LOOP_RECOVERY: ${REASONING_LOOP_RECOVERY:-}
+      REPEAT_STOP_TOKENS: ${REPEAT_STOP_TOKENS:-}
+      REASONING_BUDGET_TOKENS: ${REASONING_BUDGET_TOKENS:-}
+      EXTRA_SETUP_FLAGS: ${EXTRA_SETUP_FLAGS:-}
+      EXTRA_USER_ARGS: ${EXTRA_USER_ARGS:-}
+      LOG_DIR: /logs
       HOST: 0.0.0.0
       PORT: 8080
       API_KEY: ${API_KEY:?set API_KEY in .env (openssl rand -hex 24)}
     volumes:
-      - polystrata-data:/data            # prepared pack (expert profile, tokenizer), MTP layer.
-                                         # A cache, not state: drop this line to run stateless (llama.cpp-style).
-                                         # With MTP=off the pack rebuilds from the GGUF on every container
-                                         # recreate — minutes, offline — and nothing is kept on the host.
-      - ${GGUF_DIR:?set GGUF_DIR in .env (a model folder with BOTH GGUF shards, or a root of model folders)}:/models:ro
-      - ${POLYSTRATA_LOGS:-./polystrata-logs}:/logs   # ONE folder holding every model's log (strata-*.log):
-                                         # bind-mount it once; adding a model needs no new mount (needs this
-                                         # repo's entrypoint, mounted below, to redirect the logs there)
-      # Use this repo's entrypoint (has the KV_RESIDENT and API_MONITOR support) with an already-built
-      # image: run `docker compose up -d` from this directory. Remove after the image is rebuilt with it.
-      # WITHOUT this mount the image's own baked-in entrypoint runs, and both knobs are silently ignored.
+      - polystrata-data:/data               # prepared pack, MTP layer (a cache — safe to delete)
+      - ${GGUF_DIR:?set GGUF_DIR in .env (the model folder with BOTH shards)}:/models:ro
+      - ${POLYSTRATA_LOGS:-./polystrata-logs}:/logs
+      # Use this repo's entrypoint with an already-built image.
       - ./docker-entrypoint.sh:/usr/local/bin/docker-entrypoint.sh:ro
     deploy:
       resources:
@@ -62,9 +50,9 @@ services:
               count: all
               capabilities: [gpu]
     ulimits:
-      memlock: { soft: -1, hard: -1 }    # the engine pins tens of GB of RAM
+      memlock: { soft: -1, hard: -1 }
     shm_size: 2gb
-    stop_grace_period: 2m                # let the model unload before docker stop kills it
+    stop_grace_period: 2m
 
 volumes:
   polystrata-data:
