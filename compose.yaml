@@ -19,7 +19,7 @@ services:
       MTP: ${MTP:-off}                      # on = use the model's MTP draft layer
       VISION: ${VISION:-no}                 # yes = also serve picture inputs
       KV_RESIDENT: ${KV_RESIDENT:-}         # keep N attention-cache rows in VRAM; rest from RAM (e.g. 32768)
-      LAZY_LOAD: ${LAZY_LOAD:-off}          # on = start idle, first request loads the model
+      LAZY_LOAD: ${LAZY_LOAD:-on}           # on = start idle, first request loads the model; off = load at start (single-model default)
       API_MONITOR: ${API_MONITOR:-}         # on = keep last 100 requests for /api-monitor
       ANSWER_ROOM: ${ANSWER_ROOM:-}         # true (default) | false
       DECENSOR: ${DECENSOR:-}               # auto | off | path/to/map.gguf
