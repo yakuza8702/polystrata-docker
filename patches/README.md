@@ -80,3 +80,22 @@ The workflow applies patches alphabetically, so `decensor-core.patch` is generat
 3. In a separate pristine upstream clone, diff `engine/src/poly/qwen4.cpp` (and any future model
    with a deferred write) → `patches/decensor-hooks.patch`.
 4. Run the workflow; its reverse-check step fails loudly if any patch did not take effect.
+
+### Tags whose code moved: per-tag directories
+
+Upstream moved files between some tags (e.g. `terminal/serve/server.py` → `server_parts/`,
+`main.cpp` CLI parsing → `engine/src/poly/cli_options.cpp`), so one patch text cannot apply to
+both tags. When that happens, keep the set for the older tag in a sibling directory named after
+its tag — `patches-v0.2.20-poly.18/` here holds the pre-reanchor set that still applies to
+v0.2.20-poly.18 — and `build-image.yml` picks it automatically:
+
+```sh
+PATCHDIR="patches"   # or patches-$REF when a directory of that exact name exists
+git apply --directory=polystrata "$PATCHDIR"/<name>.patch ...
+```
+
+A directory is only consulted when its name equals the resolved release tag, so building an older
+tag means `upstream_ref=v0.2.20-poly.18` (or that tag as newest) — never a partial mix of sets.
+Regenerating against a new tag with moved files: copy this directory layout (`patches/` for the
+newest tag, one `patches-<tag>/` per older tag you still build), then re-run
+`scripts/reanchor-patches.py <tag>` and fix whatever it names by hand.
