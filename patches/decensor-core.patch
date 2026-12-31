@@ -1100,7 +1100,7 @@ index 706be3b73..cc2c3b1ed 100644
 +}
 +
 +void Engine::layer_tail_hooked(Layer& L, int il, int n) {
-+    layer_tail_hooked(L, il, n);
++    layer_tail(L, il, n);
 +#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
 +    const int64_t r_ld = (int64_t) streams() * (int64_t) n_embd_;
 +    if (strata::kernels::decensor_covers(il))
