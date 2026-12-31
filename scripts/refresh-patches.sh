@@ -10,8 +10,8 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${2:-$(mktemp -d "${TMPDIR:-/tmp}/polystrata-upgrade.XXXXXX")}
 CORE="docs/DECENSOR.md docs/decensor-prompts.example.yaml engine/include/strata/kernels/cvec.hpp \
 engine/src/kernels/cuda/cvec.cu engine/src/poly/decensor_tool.hpp engine/src/poly/engine.cpp \
-engine/src/poly/engine.hpp engine/src/poly/main.cpp engine/src/poly/runtime.hpp \
-terminal/serve/server.py terminal/tools/decensor.py"
+engine/src/poly/engine.hpp engine/src/poly/cli_options.cpp engine/src/poly/runtime.hpp \
+terminal/serve/server_parts/launcher.py terminal/tools/decensor.py"
 HOOKS="engine/src/poly/qwen4.cpp engine/src/poly/qwen35.cpp"
 rm -rf "$WORK"
 mkdir -p "$WORK"

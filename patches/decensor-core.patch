@@ -1,6 +1,6 @@
 diff --git a/docs/DECENSOR.md b/docs/DECENSOR.md
 new file mode 100644
-index 0000000..1bdb380
+index 000000000..1bdb38057
 --- /dev/null
 +++ b/docs/DECENSOR.md
 @@ -0,0 +1,187 @@
@@ -193,7 +193,7 @@ index 0000000..1bdb380
 +architecture you care about and keep any language-specific prompt file with your config.
 diff --git a/docs/decensor-prompts.example.yaml b/docs/decensor-prompts.example.yaml
 new file mode 100644
-index 0000000..9740350
+index 000000000..974035032
 --- /dev/null
 +++ b/docs/decensor-prompts.example.yaml
 @@ -0,0 +1,23 @@
@@ -221,7 +221,7 @@ index 0000000..9740350
 +  - "A small library stood at the corner, its windows warm against the rain."
 +  - "The train moved through the valley, carrying passengers toward the coast."
 diff --git a/engine/include/strata/kernels/cvec.hpp b/engine/include/strata/kernels/cvec.hpp
-index c934748..ed5be12 100644
+index c93474834..ed5be129c 100644
 --- a/engine/include/strata/kernels/cvec.hpp
 +++ b/engine/include/strata/kernels/cvec.hpp
 @@ -62,4 +62,16 @@ bool cvec_tables(const float** dir, const float** s, const int** on);
@@ -242,7 +242,7 @@ index c934748..ed5be12 100644
 +
  }  // namespace strata::kernels
 diff --git a/engine/src/kernels/cuda/cvec.cu b/engine/src/kernels/cuda/cvec.cu
-index 3f5fe76..027acbd 100644
+index 3f5fe7647..027acbd4f 100644
 --- a/engine/src/kernels/cuda/cvec.cu
 +++ b/engine/src/kernels/cuda/cvec.cu
 @@ -171,4 +171,177 @@ void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* b
@@ -423,9 +423,53 @@ index 3f5fe76..027acbd 100644
 +}
 +
  }  // namespace strata::kernels
+diff --git a/engine/src/poly/cli_options.cpp b/engine/src/poly/cli_options.cpp
+index b11c92bc3..20d60b3ae 100644
+--- a/engine/src/poly/cli_options.cpp
++++ b/engine/src/poly/cli_options.cpp
+@@ -917,6 +917,21 @@ int parse_cli_options(int argc, char** argv, CliConfig& out) {
+             else if (d.rfind("single:", 0) == 0) o.cvec_single = std::atoi(d.c_str() + 7);
+             else { std::fprintf(stderr, "strata-poly: --cvec-dir: per-layer or single:L\n"); return 2; }
+         }
++        else if (a == "--decensor-map") o.decensor_map = val();
++        else if (a == "--decensor-strength") {
++            const char* raw = val();
++            char* end = nullptr;
++            const float v = std::strtof(raw, &end);
++            if (end == raw || *end != '\0' || !std::isfinite(v) || v <= 0.0f) {
++                std::fprintf(stderr, "strata-poly: --decensor-strength: expected positive float\n");
++                return 2;
++            }
++            o.decensor_strength = v;
++        }
++        else if (a == "--decensor-extract") {
++            o.decensor_extract_probe = val();
++            o.decensor_extract_out = val();
++        }
+         else if (a == "--serve") want_serve = true;
+ #if defined(STRATA_GPU_METAL)
+         else if (a == "--metal-optimize") o.metal_optimize = true;
+@@ -1439,14 +1454,15 @@ int parse_cli_options(int argc, char** argv, CliConfig& out) {
+             return 2;
+         }
+     }
+-    if (o.model.empty() || (!want_serve && ids.empty()) || max_new < 1) {
++    const bool decensor_extract = !o.decensor_extract_out.empty();
++    if (o.model.empty() || (!want_serve && ids.empty() && !decensor_extract) || max_new < 1) {
+         if (argc <= 1) {
+             usage();
+             return 2;
+         }
+         if (o.model.empty()) {
+             std::fprintf(stderr, "strata-poly: missing --model FILE.gguf (run with --help for usage)\n");
+-        } else if (!want_serve && ids.empty()) {
++        } else if (!want_serve && ids.empty() && !decensor_extract) {
+             std::fprintf(stderr, "strata-poly: pass --serve or --tokens ID,ID,... (run with --help for usage)\n");
+         } else {
+             std::fprintf(stderr, "strata-poly: --max-new must be at least 1\n");
 diff --git a/engine/src/poly/decensor_tool.hpp b/engine/src/poly/decensor_tool.hpp
 new file mode 100644
-index 0000000..e239b24
+index 000000000..e239b24de
 --- /dev/null
 +++ b/engine/src/poly/decensor_tool.hpp
 @@ -0,0 +1,458 @@
@@ -888,10 +932,10 @@ index 0000000..e239b24
 +
 +}  // namespace strata::poly::decensor_tool
 diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
-index 88600a7..0a68a67 100644
+index 706be3b73..cc2c3b1ed 100644
 --- a/engine/src/poly/engine.cpp
 +++ b/engine/src/poly/engine.cpp
-@@ -31009,8 +31009,8 @@ void Engine::run(const int32_t* tokens, int n) {
+@@ -24902,8 +24902,8 @@ void Engine::run(const int32_t* tokens, int n) {
      const auto tail = [&](int il, int m, size_t rec) {
          Layer& L = layers_[(size_t) il];
          dbg("ffn", il, fo_, n_embd_);
@@ -902,7 +946,7 @@ index 88600a7..0a68a67 100644
      };
  
      // A window's tokens, with experts on the CPU, go through the layers together or in two halves, one behind
-@@ -31291,7 +31291,7 @@ void Engine::run(const int32_t* tokens, int n) {
+@@ -25227,7 +25227,7 @@ void Engine::run(const int32_t* tokens, int n) {
  #if defined(STRATA_GPU_METAL)
                      if (max_moe > 0 && moe_done + 1 >= max_moe && bell_slot < n_bell_layers) whole_chunk_end_ = true;
  #endif
@@ -911,7 +955,7 @@ index 88600a7..0a68a67 100644
                      il = next_layer(il);
  #if defined(STRATA_GPU_METAL)
                      ++moe_done;
-@@ -31532,7 +31532,7 @@ void Engine::run(const int32_t* tokens, int n) {
+@@ -25470,7 +25470,7 @@ void Engine::run(const int32_t* tokens, int n) {
      if (card && !prompt_scratch_ &&
          metal_bell_direct(n, &direct_seq, 1, n,
                            [&](Layer& L, int il) { layer_head(L, il, n); },
@@ -920,7 +964,7 @@ index 88600a7..0a68a67 100644
          return;
  #endif
      DeferState pending;
-@@ -32449,7 +32449,7 @@ void Engine::step_windows(const int* seqs, const int32_t* tokens, const int* cou
+@@ -26510,7 +26510,7 @@ void Engine::step_windows(const int* seqs, const int32_t* tokens, const int* cou
                      moe_shared(L, il, R);
                      moe_card(L, il, R);
                  }
@@ -929,7 +973,7 @@ index 88600a7..0a68a67 100644
                  rows_of_ = nullptr;
              }
              logits_rows(0, R);
-@@ -32553,7 +32553,7 @@ void Engine::step_windows(const int* seqs, const int32_t* tokens, const int* cou
+@@ -26616,7 +26616,7 @@ void Engine::step_windows(const int* seqs, const int32_t* tokens, const int* cou
                  rows_of_ = rows.data();
                  n_rows_of_ = R;
              }
@@ -938,7 +982,7 @@ index 88600a7..0a68a67 100644
              rows_of_ = nullptr;
          }
          logits_rows(0, R);
-@@ -33114,7 +33114,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
+@@ -27393,7 +27393,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
                          ck(gpu::metal::submit(static_cast<gpu::Stream>(st_)), "metal bell step direct submit");
                          bell_serve();
                      }
@@ -947,16 +991,16 @@ index 88600a7..0a68a67 100644
                      rows_of_ = nullptr;
                      il = next_layer(il);
                      ++moe_done;
-@@ -33388,7 +33388,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
+@@ -27670,7 +27670,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
                      prev_pass = current_pass();
                      // unrecorded (run_direct(), record_step()'s fallback): the doorbell layer by layer, as in run()
                      if (bell_ && (direct_ || !recording_)) bell_serve();
 -                    layer_tail(L, il, R);
-+                    layer_tail_hooked(L, il, R);
++                    layer_tail_hooked(L), il, R);
                      rows_of_ = nullptr;
                  }
-                 logits_rows(0, R);
-@@ -33444,7 +33444,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
+                 if (!next_) logits_rows(0, R);
+@@ -27752,7 +27752,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
                  layer_head(L, il, R);
                  rows_of_ = nullptr;
              },
@@ -965,7 +1009,7 @@ index 88600a7..0a68a67 100644
          if (direct_bell) out_done[0] = out_done[1] = true;
      }
  #endif
-@@ -33517,8 +33517,8 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
+@@ -27825,8 +27825,8 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
              if (il >= 0) {
                  Layer& L = layers_[(size_t) il];
                  if (add) moe_add(m);
@@ -976,7 +1020,7 @@ index 88600a7..0a68a67 100644
              }
              int j = il < 0 ? lo_ : il + 1;
              for (; j < hi_; ++j) {
-@@ -33759,15 +33759,15 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
+@@ -28092,15 +28092,15 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
              rows_of_ = rows.data();
              n_rows_of_ = R;
              if (replay && L.fixed) {
@@ -996,7 +1040,7 @@ index 88600a7..0a68a67 100644
          }
      }
      if (step_pending.active) {
-@@ -34357,7 +34357,7 @@ void Engine::step_batch(const int* seqs, const int32_t* tokens, const int* row_c
+@@ -29029,7 +29029,7 @@ void Engine::step_batch(const int* seqs, const int32_t* tokens, const int* row_c
                  prev_il = il;
                  prev_pass = current_pass();
                  if (bell_ && (direct_ || !recording_)) bell_serve();
@@ -1005,7 +1049,7 @@ index 88600a7..0a68a67 100644
                  rows_of_ = nullptr;
              }
              logits_rows(0, R);
-@@ -34429,7 +34429,7 @@ void Engine::step_batch(const int* seqs, const int32_t* tokens, const int* row_c
+@@ -29137,7 +29137,7 @@ void Engine::step_batch(const int* seqs, const int32_t* tokens, const int* row_c
              }
              rows_of_ = rows.data();
              n_rows_of_ = R;
@@ -1014,7 +1058,7 @@ index 88600a7..0a68a67 100644
              rows_of_ = nullptr;
          }
          logits_rows(0, R);
-@@ -35127,7 +35127,7 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks, bool keep_lo
+@@ -29974,7 +29974,7 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks, bool keep_lo
                      moe_shared(L, il, 1);
                      moe_card(L, il, 1);
                  }
@@ -1023,7 +1067,7 @@ index 88600a7..0a68a67 100644
              }
              hip_xn_f16_rows_ = 0;
              const void* out_xq = output_rows_q8(0, 1, xn_, xq_);
-@@ -35200,7 +35200,7 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks, bool keep_lo
+@@ -30065,7 +30065,7 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks, bool keep_lo
                  if (!L.moe) continue;
                  moe_shared(L, il, 1);
                  moe_card(L, il, 1);
@@ -1032,7 +1076,7 @@ index 88600a7..0a68a67 100644
              }
              hip_xn_f16_rows_ = 0;
              output_rows(0, 1, xn_);
-@@ -35403,7 +35403,7 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
+@@ -30292,7 +30292,7 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
                      moe_shared(L, il, t);
                      moe_card(L, il, t);
                  }
@@ -1041,7 +1085,7 @@ index 88600a7..0a68a67 100644
              }
              if (raw_h) {
                  const size_t dh = (size_t) draft_h_floats();
-@@ -35471,6 +35471,39 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
+@@ -30373,6 +30373,39 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
  #endif
  }
  
@@ -1056,7 +1100,7 @@ index 88600a7..0a68a67 100644
 +}
 +
 +void Engine::layer_tail_hooked(Layer& L, int il, int n) {
-+    layer_tail(L, il, n);
++    layer_tail_hooked(L), il, n);
 +#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
 +    const int64_t r_ld = (int64_t) streams() * (int64_t) n_embd_;
 +    if (strata::kernels::decensor_covers(il))
@@ -1079,27 +1123,27 @@ index 88600a7..0a68a67 100644
 +
 +
  void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
-     eval_aborted_ = false;
- #if defined(STRATA_GPU_METAL)
-@@ -35656,7 +35689,7 @@ void Engine::layer(int il, int n) {
-         moe_shared(L, il, n);
-         if (moe(L, il, n)) moe_add(n);
+     ForegroundDecodeGuard fg_dec(*this, n <= 16);
+     PhaseProfScope prof_scope(n > 1 ? ProfPhase::Prefill : ProfPhase::DecodeVerify, ProfQueue::Main, n, !recording_);
+@@ -30621,7 +30654,7 @@ void Engine::layer(int il, int n) {
+             if (moe(L, il, n)) moe_add(n);
+         }
      }
 -    layer_tail(L, il, n);
-+    layer_tail_hooked(L, il, n);
++    layer_tail_hooked(L), il, n);
  }
  
  // A pack of read()'s calls through layer il, its rows at `rows`: each call's head at its rows of the buffers
-@@ -35700,7 +35733,7 @@ void Engine::layer_pack(int il, const Pack& p, float* rows) {
-             moe_shared(L, il, p.m);
-             if (moe(L, il, p.m)) moe_add(p.m);
+@@ -30706,7 +30739,7 @@ void Engine::layer_pack(int il, const Pack& p, float* rows) {
+                 if (moe(L, il, p.m)) moe_add(p.m);
+             }
          }
 -        layer_tail(L, il, p.m);
-+        layer_tail_hooked(L, il, p.m);
++        layer_tail_hooked(L), il, p.m);
      }
      tok_ = last.tok;
  }
-@@ -36463,7 +36496,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
+@@ -31771,7 +31804,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
                                     cudaMemcpyDeviceToDevice, cs(st_)),
                     "moe_agg tail restore");
              }
@@ -1108,11 +1152,20 @@ index 88600a7..0a68a67 100644
              fo_ = fo0;
              if (k == turns - 1) {
                  if (uint8_t* state = call.mark >= 0 ? marks[call.mark].state : nullptr) {
+@@ -32153,7 +32186,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
+                                            cudaMemcpyDeviceToDevice, cs(st_)),
+                            "cuda_agg tail restore");
+                     }
+-                    layer_tail(L, il, call.m);
++                    layer_tail_hooked(L), il, call.m);
+                     fo_ = fo0;
+                     if (k == turns - 1) {
+                         if (uint8_t* state = call.mark >= 0 ? marks[call.mark].state : nullptr) {
 diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
-index 158b408..6fba648 100644
+index 77dcc77ea..7db7ab974 100644
 --- a/engine/src/poly/engine.hpp
 +++ b/engine/src/poly/engine.hpp
-@@ -145,6 +145,12 @@ struct Options {
+@@ -200,6 +200,12 @@ struct Options {
      int cvec_mode = 1;                    ///< 0 = project, 1 = add
      int cvec_single = -1;                 ///< --cvec-dir single:L
  
@@ -1125,16 +1178,16 @@ index 158b408..6fba648 100644
      int max_context = 8192;
      int threads = 0;              ///< 0: the CPUs this process may use
      std::string pin_workers;      ///< the CPU threads' CPUs: "" or "off" none (the system places them), "auto"
-@@ -483,7 +489,7 @@ int most_likely(const float* logits, int n);
+@@ -547,7 +553,7 @@ int most_likely(const float* logits, int n);
  /// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
  /// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
  /// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
--constexpr uint32_t kPolyEngineAbiRev = 59;
-+constexpr uint32_t kPolyEngineAbiRev = 60;
+-constexpr uint32_t kPolyEngineAbiRev = 66;
++constexpr uint32_t kPolyEngineAbiRev = 67;
  
  struct PolyOptionsAbiLayout {
      size_t opt_size;
-@@ -1383,6 +1389,17 @@ public:
+@@ -1641,6 +1647,17 @@ public:
      /// Opt-in paged BasinKV: promise the blocks that saving rows [0, end) of the bound sequence may take (a pad
      /// of the MTP layer, a tail flush); false when the pool cannot give them. Default: nothing to promise.
      virtual bool prepare_save_rows(int64_t end) { (void) end; return true; }
@@ -1149,10 +1202,10 @@ index 158b408..6fba648 100644
 +    /// True when the decensor needs this layer's residual complete at layer_tail() time: extraction
 +    /// is running or the map covers the layer.  Models that defer their FFN write consult this in can_defer.
 +    bool decensor_needs_sync(int il) const;
-     /// Opt-in Metal 2-segment CoW Q8_0 KV prefix slabs (STRATA_METAL_KV_COW=1, default OFF).
-     /// Separate from BasinKV's cow_prefix API above so BasinKV and Metal KV CoW never interfere.
+     /// Opt-in 2-segment CoW KV prefix slabs (Metal: STRATA_METAL_KV_COW=1; CUDA: STRATA_POLY_CUDA_KV_COW=1, default OFF).
+     /// Separate from BasinKV's cow_prefix API above so BasinKV and 2-segment KV CoW never interfere.
      virtual bool supports_kv_cow_prefix() const { return false; }
-@@ -1651,6 +1668,10 @@ protected:
+@@ -1998,6 +2015,10 @@ protected:
      virtual void layer_head(Layer& L, int il, int n) = 0;
      /// The routed experts' sum (fo_) into the layer's output.
      virtual void layer_tail(Layer& L, int il, int n) = 0;
@@ -1164,20 +1217,20 @@ index 158b408..6fba648 100644
      /// more than once a token (a looped core).  hi_ or more ends the call's layers.
      virtual int next_layer(int il) { return il + 1; }
 diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
-index 137655f..aa412a3 100644
+index 3e8a12a74..9ec63c46b 100644
 --- a/engine/src/poly/main.cpp
 +++ b/engine/src/poly/main.cpp
-@@ -13,6 +13,7 @@
- #include "bell_obs.hpp"
+@@ -23,6 +23,7 @@
  #include "dflash2_poly.hpp"
+ #include "decision.hpp"
  #include "engine.hpp"
 +#include "decensor_tool.hpp"
- #include "runtime.hpp"
- #include "gguf_vocab.hpp"
- #include "grammar.hpp"
-@@ -10315,6 +10316,62 @@ static bool poly_load_control_vectors(const Options& o, std::string& err) {
- #endif
+ #include "host_ram_reclaim_policy.hpp"
+ #include "metal_batch_df2_policy.hpp"
+ #include "mtp_host_io_policy.hpp"
+@@ -11822,6 +11823,62 @@ void on_terminate() {
  }
+ 
  
 +static bool poly_decensor_model_meta(const Options& o, std::string& arch, int64_t& layers, int64_t& embd,
 +                                     std::string& family, std::string& err) {
@@ -1235,50 +1288,10 @@ index 137655f..aa412a3 100644
 +    }
 +}
 +
- 
  int main(int argc, char** argv) {
      std::set_terminate(on_terminate);
-@@ -10538,6 +10595,21 @@ int main(int argc, char** argv) {
-             else if (d.rfind("single:", 0) == 0) o.cvec_single = std::atoi(d.c_str() + 7);
-             else { std::fprintf(stderr, "strata-poly: --cvec-dir: per-layer or single:L\n"); return 2; }
-         }
-+        else if (a == "--decensor-map") o.decensor_map = val();
-+        else if (a == "--decensor-strength") {
-+            const char* raw = val();
-+            char* end = nullptr;
-+            const float v = std::strtof(raw, &end);
-+            if (end == raw || *end != '\0' || !std::isfinite(v) || v <= 0.0f) {
-+                std::fprintf(stderr, "strata-poly: --decensor-strength: expected positive float\n");
-+                return 2;
-+            }
-+            o.decensor_strength = v;
-+        }
-+        else if (a == "--decensor-extract") {
-+            o.decensor_extract_probe = val();
-+            o.decensor_extract_out = val();
-+        }
-         else if (a == "--serve") want_serve = true;
- #if defined(STRATA_GPU_METAL)
-         else if (a == "--metal-optimize") o.metal_optimize = true;
-@@ -11043,14 +11115,15 @@ int main(int argc, char** argv) {
-             return 2;
-         }
-     }
--    if (o.model.empty() || (!want_serve && ids.empty()) || max_new < 1) {
-+    const bool decensor_extract = !o.decensor_extract_out.empty();
-+    if (o.model.empty() || (!want_serve && ids.empty() && !decensor_extract) || max_new < 1) {
-         if (argc <= 1) {
-             usage();
-             return 2;
-         }
-         if (o.model.empty()) {
-             std::fprintf(stderr, "strata-poly: missing --model FILE.gguf (run with --help for usage)\n");
--        } else if (!want_serve && ids.empty()) {
-+        } else if (!want_serve && ids.empty() && !decensor_extract) {
-             std::fprintf(stderr, "strata-poly: pass --serve or --tokens ID,ID,... (run with --help for usage)\n");
-         } else {
-             std::fprintf(stderr, "strata-poly: --max-new must be at least 1\n");
-@@ -11202,6 +11275,20 @@ int main(int argc, char** argv) {
+     install_poly_stop_signals();
+@@ -11873,6 +11930,20 @@ int main(int argc, char** argv) {
              std::fprintf(stderr, "strata-poly: control vector: %s\n", cvec_err.c_str());
              return 2;
          }
@@ -1299,10 +1312,10 @@ index 137655f..aa412a3 100644
  
          o.host_min_free_bytes =
              strata::core::HostRamPressurePolicy(Session::min_free_mib_to_bytes(cache.min_free_mib)).soft_floor_bytes();
-@@ -11211,6 +11298,15 @@ int main(int argc, char** argv) {
-         std::fprintf(stderr, "strata-poly: loaded in %.1f s; %d of %d routed experts in VRAM (%.1f GiB), %d CPU threads\n",
-                      ms_since(t0) / 1000.0, engine.cached_experts(), engine.total_experts(), engine.cached_gib(),
-                      engine.threads());
+@@ -11880,6 +11951,15 @@ int main(int argc, char** argv) {
+         loaded = Engine::open(o);
+         Engine& engine = *loaded;
+         strata::poly::cli::log_loaded_summary(engine, o, ms_since(t0));
 +        if (!o.decensor_extract_out.empty()) {
 +            if (!strata::poly::decensor_tool::run_extract(engine, o.decensor_extract_probe,
 +                                                          o.decensor_extract_out, dec_layers, dec_embd,
@@ -1312,11 +1325,11 @@ index 137655f..aa412a3 100644
 +            }
 +            return 0;
 +        }
-         if (engine.ram_experts_mib() >= 0) {
-             if (engine.pool_uncached()) {
-                 std::fprintf(stderr,
+         strata::poly::cli::finalize_post_load_config(engine, cli);
+         Session ss(engine, eos, cache, lookup);
+         ss.start_t0 = t0;
 diff --git a/engine/src/poly/runtime.hpp b/engine/src/poly/runtime.hpp
-index ac9b42f..ab0a2e7 100644
+index ac9b42fed..ab0a2e7e4 100644
 --- a/engine/src/poly/runtime.hpp
 +++ b/engine/src/poly/runtime.hpp
 @@ -398,7 +398,14 @@ public:
@@ -1336,17 +1349,30 @@ index ac9b42f..ab0a2e7 100644
                      }
                  }
 diff --git a/terminal/serve/server.py b/terminal/serve/server.py
-index 667663b..09591c6 100644
+index 3c270146c..fac874e86 100644
 --- a/terminal/serve/server.py
 +++ b/terminal/serve/server.py
-@@ -21180,6 +21180,95 @@ def engine_exe(cfg: dict) -> str:
-     return cfg["exe"] if os.path.isabs(cfg["exe"]) else os.path.abspath(os.path.join(cfg.get("cwd") or ".", cfg["exe"]))
+@@ -14753,7 +14761,7 @@ class Service:
+                 return {k: v for k, v in record.items() if not k.startswith("_")}
+             return [{k: v for k, v in r.items()
+                      if k not in ("input", "output", "reasoning", "response") and not k.startswith("_")}
+-                    | {"wallclock_s": r.get("wallclock_s", round(time.perf_counter() - r["_clock"], 3))}
++                    | {"wallclock_s": r.get("wallclock_s", round(time.perf_counter() - r.get("_clock", time.perf_counter()), 3))}
+                     for r in reversed(records)]
  
- 
+     def _live_state(self, s: dict, now: float) -> dict:
+diff --git a/terminal/serve/server_parts/launcher.py b/terminal/serve/server_parts/launcher.py
+index 506c06d26..5d8c0c94e 100644
+--- a/terminal/serve/server_parts/launcher.py
++++ b/terminal/serve/server_parts/launcher.py
+@@ -876,6 +876,95 @@ def engine_exe(cfg: dict) -> str:
+     """The config's engine as an absolute path.  A relative "exe" is the config's cwd's: Windows' CreateProcess resolves
+     "engine/strata.exe" against nothing it is told about (WinError 2)."""
+     return cfg["exe"] if _srv().os.path.isabs(cfg["exe"]) else _srv().os.path.abspath(_srv().os.path.join(cfg.get("cwd") or ".", cfg["exe"]))
 +def decensor_config(cfg: dict) -> dict | None:
 +    """Normalise the config's "decensor" entry.  Off/absent -> None.  True/"auto"/a path -> auto/path.
 +    A dict may carry map/path/spec, strength, cache_dir, auto_extract, max_tokens."""
-+    env_spec = os.environ.get("STRATA_DECENSOR")
++    env_spec = _srv().os.environ.get("STRATA_DECENSOR")
 +    raw = cfg.get("decensor", env_spec)
 +    if isinstance(raw, dict):
 +        if raw.get("enabled") is False:
@@ -1367,10 +1393,10 @@ index 667663b..09591c6 100644
 +            return None
 +    return {"map": spec, "strength": float(cfg.get("decensor_strength", 1.0)),
 +            "cache_dir": cfg.get("decensor_cache_dir"), "auto_extract": True, "max_tokens": None,
-+            "prompts": (cfg.get("decensor_prompts") or os.environ.get("STRATA_DECENSOR_PROMPTS")
-+                        or os.environ.get("DECENSOR_PROMPT_FILE")),
-+            "language": (cfg.get("decensor_language") or os.environ.get("STRATA_DECENSOR_LANGUAGE")
-+                         or os.environ.get("DECENSOR_LANGUAGE"))}
++            "prompts": (cfg.get("decensor_prompts") or _srv().os.environ.get("STRATA_DECENSOR_PROMPTS")
++                        or _srv().os.environ.get("DECENSOR_PROMPT_FILE")),
++            "language": (cfg.get("decensor_language") or _srv().os.environ.get("STRATA_DECENSOR_LANGUAGE")
++                         or _srv().os.environ.get("DECENSOR_LANGUAGE"))}
 +
 +
 +def apply_decensor_config(cfg: dict, exe: str, env: dict, offline: bool = False) -> dict:
@@ -1393,22 +1419,22 @@ index 667663b..09591c6 100644
 +    if not model:
 +        print("[strata] decensor: the config has no --model path; decensor is off", flush=True)
 +        return cfg
-+    if not os.path.isabs(model) and cfg.get("cwd"):
-+        model = os.path.abspath(os.path.join(cfg["cwd"], model))
++    if not _srv().os.path.isabs(model) and cfg.get("cwd"):
++        model = _srv().os.path.abspath(_srv().os.path.join(cfg["cwd"], model))
 +    try:
 +        strength = float(dc["strength"])
 +        if not (strength > 0.0):
 +            raise ValueError("--decensor-strength must be positive")
 +        prompts = dc.get("prompts")
-+        if prompts and not os.path.isabs(prompts) and cfg.get("cwd"):
-+            prompts = os.path.abspath(os.path.join(cfg["cwd"], prompts))
++        if prompts and not _srv().os.path.isabs(prompts) and cfg.get("cwd"):
++            prompts = _srv().os.path.abspath(_srv().os.path.join(cfg["cwd"], prompts))
 +        language = dc.get("language")
 +        p_hash = D.prompt_hash(D.load_prompts(prompts, language=language))
 +        if dc["map"].strip().lower() in ("auto", "on", "true", "1", "") and not dc["auto_extract"]:
 +            # Auto but no extraction: only use an existing cached map for this model + prompt set.
 +            meta = D.model_meta(model)
 +            fp = D.model_hash(model, meta, tok_dir, p_hash,
-+                              ple=D.ple_source(model, user_args.merge(args, user_args.capture(cfg))))
++                              ple=D.ple_source(model, _srv().user_args.merge(args, _srv().user_args.capture(cfg))))
 +            cdir = Path(dc["cache_dir"]) if dc.get("cache_dir") else D.default_cache_dir()
 +            cached = cdir / f"{fp}.gguf"
 +            if not cached.is_file():
@@ -1419,7 +1445,7 @@ index 667663b..09591c6 100644
 +            map_path = D.ensure_map(
 +                engine=exe, model=model, tokenizer_dir=tok_dir, map_spec=dc["map"],
 +                cache_dir=dc["cache_dir"], strength=strength,
-+                engine_args=user_args.merge(args, user_args.capture(cfg)),
++                engine_args=_srv().user_args.merge(args, _srv().user_args.capture(cfg)),
 +                env=env, max_tokens=(dc["max_tokens"] or D.DEFAULT_MAX_TOKENS),
 +                offline=offline, prompt_file=prompts, language=language,
 +                log=lambda s: print(f"[strata] {s}", flush=True))
@@ -1432,20 +1458,20 @@ index 667663b..09591c6 100644
 +    return out
 +
 +
- _start_options = {"offline": False, "batch_telemetry": None}   # the command line's: the same for every model this process starts
  
  
-@@ -21254,6 +21343,7 @@ def start_model(cfg: dict, tok, lazy: bool = False):
-         exe = _component_exe(cfg["exe"], cfg)
+ _start_options = {"offline": False, "batch_telemetry": None, "_prof": None}   # the command line's: the same for every model this process starts
+@@ -998,6 +1087,7 @@ def start_model(cfg: dict, tok, lazy: bool = False):
+         exe = _srv()._component_exe(cfg["exe"], cfg)
      else:
-         exe = cfg["exe"] if os.path.isabs(cfg["exe"]) else os.path.abspath(os.path.join(cfg.get("cwd") or ".", cfg["exe"]))
+         exe = cfg["exe"] if _srv().os.path.isabs(cfg["exe"]) else _srv().os.path.abspath(_srv().os.path.join(cfg.get("cwd") or ".", cfg["exe"]))
 +    cfg = apply_decensor_config(cfg, exe, env, offline=offline)     # loaded once, cached; no-op when unset
      try:
-         silence = engine_silence_s(cfg)             # #481: checked before the (minutes-long) start
-         apply_ready_timeout(cfg)
+         silence = _srv().engine_silence_s(cfg)             # #481: checked before the (minutes-long) start
+         _srv().apply_ready_timeout(cfg)
 diff --git a/terminal/tools/decensor.py b/terminal/tools/decensor.py
 new file mode 100644
-index 0000000..018821f
+index 000000000..018821f5a
 --- /dev/null
 +++ b/terminal/tools/decensor.py
 @@ -0,0 +1,576 @@
@@ -2025,3 +2051,4 @@ index 0000000..018821f
 +
 +if __name__ == "__main__":
 +    raise SystemExit(main())
+

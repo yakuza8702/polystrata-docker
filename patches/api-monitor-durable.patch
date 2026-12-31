@@ -1,8 +1,8 @@
 diff --git a/terminal/serve/server.py b/terminal/serve/server.py
-index e5ea608..fb5c801 100644
+index 3c270146c..fac874e86 100644
 --- a/terminal/serve/server.py
 +++ b/terminal/serve/server.py
-@@ -6587,6 +6587,10 @@ def diagnose_bottleneck(live: dict, hardware: dict, engine: dict) -> dict:
+@@ -11993,6 +11993,10 @@ def diagnose_bottleneck(live: dict, hardware: dict, engine: dict) -> dict:
      return {"code": "healthy", "severity": "ok", "summary": f"{speed_part}{gpu_part}.", "details": details}
  
  
@@ -13,7 +13,7 @@ index e5ea608..fb5c801 100644
  class Service:
      def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "qwen3.8-flash-next",
                   vision: Vision | None = None, sampling_defaults: dict | None = None,
-@@ -6655,7 +6659,11 @@ class Service:
+@@ -12074,7 +12078,11 @@ class Service:
          # #332: the API request monitor (/api-monitor) keeps the last 100 requests' prompts and answers in memory,
          # so it is off unless the config's "api_monitor" (or --api-monitor) turns it on
          self.api_monitor = False
@@ -23,19 +23,10 @@ index e5ea608..fb5c801 100644
 +        self.api_monitor_file = None
 +        self._monitor_io = threading.Lock()     # serialises reads/writes of api_monitor_file across request threads
 +        self._monitor_lines = 0                 # lines the durable file is expected to hold; trims it back to the window
+         self.env_audit: dict | None = None
          self.request_trace = threading.local()
          self.history = collections.deque(maxlen=500)    # the last finished requests, newest last (GET /metrics)
-         # since the server started (the Monitor's totals, issue #35)
-@@ -8399,7 +8407,7 @@ class Service:
-                 return {k: v for k, v in record.items() if not k.startswith("_")}
-             return [{k: v for k, v in r.items()
-                      if k not in ("input", "output", "reasoning", "response") and not k.startswith("_")}
--                    | {"wallclock_s": r.get("wallclock_s", round(time.perf_counter() - r["_clock"], 3))}
-+                    | {"wallclock_s": r.get("wallclock_s", round(time.perf_counter() - r.get("_clock", time.perf_counter()), 3))}
-                     for r in reversed(records)]
- 
-     def _live_state(self, s: dict, now: float) -> dict:
-@@ -8444,6 +8452,94 @@ class Service:
+@@ -14798,6 +14806,94 @@ class Service:
                  live["state"] = "generating"
          return live
  
@@ -130,7 +121,11 @@ index e5ea608..fb5c801 100644
      def metrics(self, all_requests=False) -> dict:
          """GET /metrics: what the Monitor tab shows - the engine's facts, what it is doing, the last requests, and
          the hardware (with a minute of history per series)."""
-@@ -11682,7 +11778,8 @@ def make_handler(svc: Service):
+diff --git a/terminal/serve/server_parts/http_handler.py b/terminal/serve/server_parts/http_handler.py
+index 4e294e7cf..e24ce4f64 100644
+--- a/terminal/serve/server_parts/http_handler.py
++++ b/terminal/serve/server_parts/http_handler.py
+@@ -1119,7 +1119,8 @@ def make_handler(svc: Service):
                      records = svc.request_records(request_id)
                      self._json(404 if records is None else 200,
                                 {"error": {"message": "request no longer retained"}} if records is None else
@@ -140,8 +135,8 @@ index e5ea608..fb5c801 100644
                                                            "loaded": svc.loaded(), "auto_load": hasattr(svc.engine, "restart")})
                  return
              if path == "/api/expert-heat":                   # #5723: the web page's Experts view (serve/expert_heat.py)
-@@ -12069,6 +12166,8 @@ def make_handler(svc: Service):
-                         record["finished_at"] = time.time()
+@@ -1612,6 +1613,8 @@ def make_handler(svc: Service):
+                         record["finished_at"] = _srv().time.time()
                          record["state"] = "error" if record.get("error") else record.get("outcome", "completed")
                      svc.request_trace.record = None
 +                    if svc.api_monitor_file:               # #332 durable: keep this request across a restart
@@ -149,7 +144,11 @@ index e5ea608..fb5c801 100644
  
          def _images(self, req):
              """POST /v1/images/generations (serve/images.py): one sd-cli job in the GPU's turn."""
-@@ -14090,6 +14189,22 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
+diff --git a/terminal/serve/server_parts/launcher.py b/terminal/serve/server_parts/launcher.py
+index 506c06d26..5d8c0c94e 100644
+--- a/terminal/serve/server_parts/launcher.py
++++ b/terminal/serve/server_parts/launcher.py
+@@ -1890,6 +1980,22 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
          print("[strata] API request monitor on (/api-monitor): the last 100 requests' prompts and answers are kept in "
                "memory" + ("" if svc.api_key else "; anyone who can reach this server can read them (no API key)"),
                flush=True)
@@ -158,7 +157,7 @@ index e5ea608..fb5c801 100644
 +        # /data is already there, so a non-Docker run stays memory-only. "off"/"none" disables it.
 +        configured = cfg.get("api_monitor_file")
 +        if configured is None:
-+            configured = os.environ.get("API_MONITOR_FILE")
++            configured = _srv().os.environ.get("API_MONITOR_FILE")
 +        configured = "" if configured is None else str(configured).strip()
 +        target = configured or "/data/api-monitor.jsonl"
 +        explicit = bool(configured)
@@ -168,7 +167,7 @@ index e5ea608..fb5c801 100644
 +                      flush=True)
 +            elif explicit:
 +                print(f"[strata] API request monitor: cannot write {target}; keeping the history in memory only",
-+                      file=sys.stderr, flush=True)
++                      file=_srv().sys.stderr, flush=True)
      if svc.cors_origins:
          print(f"[strata] CORS on /v1/* for {', '.join(svc.cors_origins)}"
                + ("" if svc.api_key or "*" not in svc.cors_origins else
