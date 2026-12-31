@@ -148,7 +148,15 @@ jobs:
           # run #6 shipped an unpatched server.py. The --reverse --check below proves each patch really took
           # effect, so a silent miss fails the build. A patch that no longer matches the upstream fails at the
           # apply itself: regenerate it against the new tag, see patches/README.md.
-          for p in patches/*.patch; do
+          # Per upstream tag: a patches-<tag>/ directory holds that tag's patch set for tags whose code
+          # moved (server.py -> server_parts/, main.cpp CLI parsing -> cli_options.cpp, ...); without one,
+          # patches/ is the current set.  Both sets must keep applying to their own tag only.
+          PATCHDIR="patches"
+          if [ -d "patches-$REF" ] && ls "patches-$REF"/*.patch >/dev/null 2>&1; then
+            PATCHDIR="patches-$REF"
+          fi
+          echo "using patch set: $PATCHDIR (upstream $REF)"
+          for p in "$PATCHDIR"/*.patch; do
             [ -e "$p" ] || continue
             echo "applying $p to polystrata/"
             git apply --verbose --directory=polystrata "$p" \
