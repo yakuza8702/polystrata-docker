@@ -146,12 +146,32 @@ SETUP_FLAG_ALLOWLIST="--family --model --context --rope-scaling --rope-scale --k
 # *-00001-of-*.gguf is one model, served alongside the others (folders without a shard-1 skipped).
 TIERS=""
 if [ "$SINGLE_MODEL" = "true" ]; then
-  if [ -d "$MODEL_DIR" ] && find "$MODEL_DIR" -maxdepth 2 \( -name "*-00001-of-*.gguf" -o -name "*.gguf" \) 2>/dev/null | grep -q .; then
-    TIERS="$MODEL_DIR"                       # one folder: shards inside it (split or single-file)
+  # Single model: the shards must sit INSIDE the folder named by MODEL_DIR/GGUF_DIR (depth ≤1).
+  # A sub-folder is NOT this model — never treat $MODEL_DIR as a tier when only its children hold
+  # GGUFs (that used to set TIERS=$MODEL_DIR and then skip it for having no shard-1).
+  if find "$MODEL_DIR" -maxdepth 1 \( -name "*-00001-of-*.gguf" -o -name "*.gguf" \) 2>/dev/null | grep -q .; then
+    TIERS="$MODEL_DIR"
   else
-    echo "polystrata: no GGUF files in $MODEL_DIR (SINGLE_MODEL=on)" >&2
-    echo "  Mount the model's folder (BOTH shards, -00001 and -00002) there, or point MODEL_DIR/GGUF_DIR at it." >&2
-    exit 1
+    # Not inside: look exactly one level down for folders that DO hold shards. One candidate is
+    # used with a notice; several means the pointer is wrong — say so and name them, don't guess.
+    CANDIDATES=$(find "$MODEL_DIR" -mindepth 2 -maxdepth 2 -name "*-00001-of-*.gguf" 2>/dev/null |
+                 sed 's|/[^/]*$||' | sort -u || true)
+    NCAND=$(printf '%s\n' "$CANDIDATES" | grep -c . || true)
+    if [ "$NCAND" = "1" ]; then
+      TIERS="$CANDIDATES"
+      echo "polystrata: single model — $MODEL_DIR holds no GGUF itself; using the one folder below it:" >&2
+      echo "  - $TIERS        (set MODEL_DIR/GGUF_DIR there to silence this)" >&2
+    elif [ "$NCAND" -gt 1 ]; then
+      echo "polystrata: SINGLE_MODEL=on but $MODEL_DIR has no GGUF of its own; it holds these model folders:" >&2
+      for c in $CANDIDATES; do echo "  - $c"; done
+      echo "  Point MODEL_DIR (or GGUF_DIR) at the ONE folder to serve, e.g.:" >&2
+      echo "    -e MODEL_DIR=$(printf '%s\n' "$CANDIDATES" | head -1)" >&2
+      exit 1
+    else
+      echo "polystrata: no GGUF files in $MODEL_DIR (SINGLE_MODEL=on)" >&2
+      echo "  Mount the model's folder (BOTH shards, -00001 and -00002) there, or point MODEL_DIR/GGUF_DIR at it." >&2
+      exit 1
+    fi
   fi
 else
   if [ -d "$GGUF_DIR" ]; then
