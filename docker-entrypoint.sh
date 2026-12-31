@@ -7,7 +7,8 @@
 #
 # Environment (all optional; see .env.example):
 #   GGUF_DIR   the model's GGUF folder (shards inside it), or — with SINGLE_MODEL=off — a root
-#              of tier folders: every direct subdirectory holding a *-00001-of-*.gguf is one
+#              of tier folders: every direct subdirectory holding a *-00001-of-*.gguf (or a
+#              single .gguf) is one
 #              model, served alongside the others.  Mounted read-only           (default /models)
 #   MODEL_DIR  alias for the model folder; wins over GGUF_DIR when set. Lets you keep the ai-models
 #              ROOT at /models (so --dflash2 / PLE sibling paths still resolve) while pointing this
@@ -143,18 +144,20 @@ SETUP_FLAG_ALLOWLIST="--family --model --context --rope-scaling --rope-scale --k
 # at /models so --dflash2 / PLE sibling paths still resolve, then point this container at ONE
 # sub-folder; other models under the root are NOT set up (so incompatible KV/flags never clash).
 # SINGLE_MODEL=off restores the legacy multi-model behaviour: every direct subdirectory holding a
-# *-00001-of-*.gguf is one model, served alongside the others (folders without a shard-1 skipped).
+# *-00001-of-*.gguf (or a single .gguf) is one model, served alongside the others.
 TIERS=""
 if [ "$SINGLE_MODEL" = "true" ]; then
-  # Single model: the shards must sit INSIDE the folder named by MODEL_DIR/GGUF_DIR (depth ≤1).
+  # Single model: the model GGUF (shards or a single file) must sit INSIDE the named folder.
   # A sub-folder is NOT this model — never treat $MODEL_DIR as a tier when only its children hold
   # GGUFs (that used to set TIERS=$MODEL_DIR and then skip it for having no shard-1).
   if find "$MODEL_DIR" -maxdepth 1 \( -name "*-00001-of-*.gguf" -o -name "*.gguf" \) 2>/dev/null | grep -q .; then
     TIERS="$MODEL_DIR"
   else
-    # Not inside: look exactly one level down for folders that DO hold shards. One candidate is
-    # used with a notice; several means the pointer is wrong — say so and name them, don't guess.
-    CANDIDATES=$(find "$MODEL_DIR" -mindepth 2 -maxdepth 2 -name "*-00001-of-*.gguf" 2>/dev/null |
+    # Not inside: look exactly one level down for folders that DO hold a model GGUF (split or
+    # single). One candidate is used with a notice; several means the pointer is wrong — say so
+    # and name them, don't guess.
+    CANDIDATES=$(find "$MODEL_DIR" -mindepth 2 -maxdepth 2 -name "*.gguf" \
+                   ! -name "mmproj*" ! -name "*ngram*" ! -name "*engram*" 2>/dev/null |
                  sed 's|/[^/]*$||' | sort -u || true)
     NCAND=$(printf '%s\n' "$CANDIDATES" | grep -c . || true)
     if [ "$NCAND" = "1" ]; then
@@ -169,27 +172,28 @@ if [ "$SINGLE_MODEL" = "true" ]; then
       exit 1
     else
       echo "polystrata: no GGUF files in $MODEL_DIR (SINGLE_MODEL=on)" >&2
-      echo "  Mount the model's folder (BOTH shards, -00001 and -00002) there, or point MODEL_DIR/GGUF_DIR at it." >&2
+      echo "  Mount the model's folder (its shards, or its single .gguf) there, or point MODEL_DIR/GGUF_DIR at it." >&2
       exit 1
     fi
   fi
 else
   if [ -d "$GGUF_DIR" ]; then
-    TIERS=$(find "$GGUF_DIR" -mindepth 2 -maxdepth 2 -name "*-00001-of-*.gguf" 2>/dev/null |
+    TIERS=$(find "$GGUF_DIR" -mindepth 2 -maxdepth 2 -name "*.gguf" \
+              ! -name "mmproj*" ! -name "*ngram*" ! -name "*engram*" 2>/dev/null |
             sed 's|/[^/]*$||' | sort -u || true)
-    if [ -z "$TIERS" ] && find "$GGUF_DIR" -maxdepth 1 -name "*-00001-of-*.gguf" 2>/dev/null | grep -q .; then
+    if [ -z "$TIERS" ] && find "$GGUF_DIR" -maxdepth 1 -name "*.gguf" ! -name "mmproj*" ! -name "*ngram*" ! -name "*engram*" 2>/dev/null | grep -q .; then
       TIERS="$GGUF_DIR"
     fi
   fi
   if [ -z "$TIERS" ] && [ -d "$GGUF_DIR" ]; then
     # Legacy fallback: a single-file model (no split shards).
-    SHARD=$(find "$GGUF_DIR" -maxdepth 2 -name "*.gguf" 2>/dev/null | sort | head -1 || true)
+    SHARD=$(find "$GGUF_DIR" -maxdepth 2 -name "*.gguf" ! -name "mmproj*" ! -name "*ngram*" ! -name "*engram*" -printf '%s\t%p\n' 2>/dev/null | sort -rn | head -1 | cut -f2- || true)
     [ -n "$SHARD" ] && TIERS=$(dirname "$SHARD")
   fi
 fi
 if [ -z "$TIERS" ]; then
   echo "polystrata: no .gguf files in $GGUF_DIR" >&2
-  echo "  Mount the model's folder (BOTH shards, -00001 and -00002) there, or a root of" >&2
+  echo "  Mount the model's folder (its shards, or its single .gguf) there, or a root of" >&2
   echo "  model folders, e.g.:" >&2
   echo "    -v /path/to/models-root:/models:ro" >&2
   exit 1
@@ -247,7 +251,13 @@ INIT_SHOWN=0
 for tier in $TIERS; do
   FIRST_SHARD=$(find "$tier" -maxdepth 1 -name "*-00001-of-*.gguf" 2>/dev/null | sort | head -1 || true)
   if [ -z "$FIRST_SHARD" ]; then
-    echo "polystrata: warning: $tier has no -00001-of-*.gguf shard, skipping" >&2
+    # Not a split model: a single .gguf folder (NemoChonk, glimmer, ...). Accept any top-level
+    # .gguf that is not a side file — the vision encoder (mmproj*) or a PLE/engram n-gram
+    # table — largest wins, so the model body is what identifies the tier.
+    FIRST_SHARD=$(find "$tier" -maxdepth 1 -name "*.gguf" ! -name "mmproj*" ! -name "*ngram*" ! -name "*engram*" -printf '%s\t%p\n' 2>/dev/null | sort -rn | head -1 | cut -f2- || true)
+  fi
+  if [ -z "$FIRST_SHARD" ]; then
+    echo "polystrata: warning: $tier has no .gguf file (split shard or single), skipping" >&2
     continue
   fi
   BASE=$(basename "$FIRST_SHARD")
