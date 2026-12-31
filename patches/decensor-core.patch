@@ -996,7 +996,7 @@ index 706be3b73..cc2c3b1ed 100644
                      // unrecorded (run_direct(), record_step()'s fallback): the doorbell layer by layer, as in run()
                      if (bell_ && (direct_ || !recording_)) bell_serve();
 -                    layer_tail(L, il, R);
-+                    layer_tail_hooked(L), il, R);
++                    layer_tail_hooked(L, il, R);
                      rows_of_ = nullptr;
                  }
                  if (!next_) logits_rows(0, R);
@@ -1100,7 +1100,7 @@ index 706be3b73..cc2c3b1ed 100644
 +}
 +
 +void Engine::layer_tail_hooked(Layer& L, int il, int n) {
-+    layer_tail_hooked(L), il, n);
++    layer_tail_hooked(L, il, n);
 +#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
 +    const int64_t r_ld = (int64_t) streams() * (int64_t) n_embd_;
 +    if (strata::kernels::decensor_covers(il))
@@ -1130,7 +1130,7 @@ index 706be3b73..cc2c3b1ed 100644
          }
      }
 -    layer_tail(L, il, n);
-+    layer_tail_hooked(L), il, n);
++    layer_tail_hooked(L, il, n);
  }
  
  // A pack of read()'s calls through layer il, its rows at `rows`: each call's head at its rows of the buffers
@@ -1139,7 +1139,7 @@ index 706be3b73..cc2c3b1ed 100644
              }
          }
 -        layer_tail(L, il, p.m);
-+        layer_tail_hooked(L), il, p.m);
++        layer_tail_hooked(L, il, p.m);
      }
      tok_ = last.tok;
  }
@@ -1157,7 +1157,7 @@ index 706be3b73..cc2c3b1ed 100644
                             "cuda_agg tail restore");
                      }
 -                    layer_tail(L, il, call.m);
-+                    layer_tail_hooked(L), il, call.m);
++                    layer_tail_hooked(L, il, call.m);
                      fo_ = fo0;
                      if (k == turns - 1) {
                          if (uint8_t* state = call.mark >= 0 ? marks[call.mark].state : nullptr) {
